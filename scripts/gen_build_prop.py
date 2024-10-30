@@ -125,6 +125,9 @@ def parse_args():
 
   config["BuildDisplayDesc"] = config["BuildDesc"]
 
+  if config["BuildNumber"].startswith("eng."):
+    config["BuildNumber"] = config["DateUtc"]
+
   override_config(config)
   if args.partition == "system":
     config['ProductBrand'] = config['SystemBrand']
