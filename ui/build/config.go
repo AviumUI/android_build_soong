@@ -66,7 +66,7 @@ const (
 	NINJA_NINJAGO
 )
 
-var NINJA_DEFAULT NinjaCommandType = NINJA_SISO
+var NINJA_DEFAULT NinjaCommandType = NINJA_N2
 
 func (n NinjaCommandType) String() string {
 	switch n {

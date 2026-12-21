@@ -220,6 +220,7 @@ type BlueprintConfig struct {
 	primaryBuilderInvocations   []bootstrap.PrimaryBuilderInvocation
 	isActionSandboxedBuild      bool
 	usesExtraDevBuildRbeActions bool
+	emitRemoteRuleVars          bool
 }
 
 func (c BlueprintConfig) HostToolDir() string {
@@ -260,6 +261,10 @@ func (c BlueprintConfig) IsActionSandboxedBuild() bool {
 
 func (c BlueprintConfig) UsesExtraDevBuildRbeActions() bool {
 	return c.usesExtraDevBuildRbeActions
+}
+
+func (c BlueprintConfig) EmitRemoteRuleVars() bool {
+	return c.emitRemoteRuleVars
 }
 
 func writeEmptyFile(ctx Context, path string) {
@@ -561,6 +566,7 @@ func bootstrapBlueprint(ctx Context, config Config) {
 		primaryBuilderInvocations:   invocations,
 		isActionSandboxedBuild:      config.IsActionSandboxedBuild(),
 		usesExtraDevBuildRbeActions: config.UsesExtraDevBuildRbeActions(),
+		emitRemoteRuleVars:          config.ninjaCommand == NINJA_SISO,
 	}
 
 	// since `bootstrap.ninja` is regenerated unconditionally, we ignore the deps, i.e. little

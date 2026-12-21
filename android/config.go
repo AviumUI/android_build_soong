@@ -191,6 +191,10 @@ func (c Config) UsesExtraDevBuildRbeActions() bool {
 	return c.IsEnvTrue("SOONG_EXTRA_DEV_BUILD_RBE_ACTIONS")
 }
 
+func (c Config) EmitRemoteRuleVars() bool {
+	return c.Getenv("SOONG_NINJA") == "siso"
+}
+
 // MaxPageSizeSupported returns the max page size supported by the device. This
 // value will define the ELF segment alignment for binaries (executables and
 // shared libraries).
