@@ -68,7 +68,7 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 	case NINJA_N2:
 		executable = config.N2Bin()
 		args = []string{
-			"-d", "trace",
+			// "-d", "trace", // writes trace.json in read-only nsjail src root
 			// TODO: implement these features, or remove them.
 			//"-d", "keepdepfile",
 			//"-d", "keeprsp",
