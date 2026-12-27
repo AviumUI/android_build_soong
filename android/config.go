@@ -818,7 +818,9 @@ func initConfig(cmdArgs CmdArgs, availableEnv shared.EnvFileData) (*config, erro
 		return &config{}, err
 	}
 
-	newConfig.partialCompileFlags, err = newConfig.parsePartialCompileFlags(newConfig.Eng())
+	allowPartialCompile := newConfig.Eng() ||
+		(newConfig.Debuggable() && newConfig.IsEnvTrue("SOONG_ALLOW_PARTIAL_COMPILE_USERDEBUG"))
+	newConfig.partialCompileFlags, err = newConfig.parsePartialCompileFlags(allowPartialCompile)
 	if err != nil {
 		return &config{}, err
 	}
