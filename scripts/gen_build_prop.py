@@ -116,7 +116,7 @@ def parse_args():
   config["BuildDesc"] = f"{config['DeviceProduct']}-{config['BuildVariant']} " \
                         f"{config['Platform_version_name']} {config['BuildId']} " \
                         f"{config['BuildNumber']} {config['BuildVersionTags']}"
-  config["BuildSystemDesc"] = config["BuildDesc"]
+  config["BuildSystemDesc"] = None
 
   config["PlatformPreviewSdkFingerprint"] = args.platform_preview_sdk_fingerprint_file.read().strip()
 
@@ -131,6 +131,8 @@ def parse_args():
     config["BuildNumber"] = config["DateUtc"]
 
   override_config(config)
+  if config["BuildSystemDesc"] is None:
+    config["BuildSystemDesc"] = config["BuildDesc"]
   if args.partition == "system":
     config['ProductBrand'] = config['SystemBrand']
     config['DeviceName'] = config['SystemDevice']
@@ -344,7 +346,7 @@ def append_additional_system_props(args):
   props.append("ro.actionable_compatible_property.enabled=true")
 
   # Enable core platform API violation warnings on userdebug and eng builds.
-  if not config["ProductNotDebuggableInUserdebug"]:
+  if config["BuildVariant"] != "user" and not config["ProductNotDebuggableInUserdebug"]:
     props.append("persist.debug.dalvik.vm.core_platform_api_policy=just-warn")
 
   # Define ro.sanitize.<name> properties for all global sanitizers.
