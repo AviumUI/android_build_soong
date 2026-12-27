@@ -1,0 +1,63 @@
+package build
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+func TestResolveAutoPartialAnalysisTargets(t *testing.T) {
+	cases := []struct {
+		name   string
+		args   []string
+		want   []string
+		wantOk bool
+	}{
+		{"empty defaults to droid", nil, []string{"droid"}, true},
+		{"bacon maps to droid", []string{"bacon"}, []string{"droid"}, true},
+		{"otapackage and systemimage map to droid", []string{"otapackage", "systemimage", "dtboimage"}, []string{"droid"}, true},
+		{"single module preserved", []string{"Settings", "SystemUI"}, []string{"Settings", "SystemUI"}, true},
+		{"mixed image and module", []string{"bacon", "Settings", "showcommands", "-j8", "WITH_GMS=false"}, []string{"droid", "Settings"}, true},
+		{"checkbuild disables partial", []string{"checkbuild"}, nil, false},
+		{"cts disables partial", []string{"cts"}, nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := resolveAutoPartialAnalysisTargets(tc.args)
+			if ok != tc.wantOk || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("resolveAutoPartialAnalysisTargets(%v) = (%v, %v), want (%v, %v)", tc.args, got, ok, tc.want, tc.wantOk)
+			}
+		})
+	}
+}
+
+func TestDiscoverKatiPartialAnalysisTargets(t *testing.T) {
+	tmp := t.TempDir()
+	devDir := filepath.Join(tmp, "device", "oem", "foo")
+	if err := os.MkdirAll(devDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mk := `
+# comment with LOCAL_SHARED_LIBRARIES := ignored_lib
+MKDTBOIMG := $(HOST_OUT_EXECUTABLES)/mkdtboimg$(HOST_EXECUTABLE_SUFFIX)
+CUSTOM := $(HOST_OUT)/bin/my_custom_tool
+LOCAL_SHARED_LIBRARIES := \
+    libfoo_hal \
+    $(DYNAMIC_VAR) \
+    libbar_ext
+LOCAL_REQUIRED_MODULES += my_firmware_cfg
+`
+	if err := os.WriteFile(filepath.Join(devDir, "Android.mk"), []byte(mk), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := Config{&configImpl{
+		targetDeviceDir: devDir,
+	}}
+	got := discoverKatiPartialAnalysisTargets(cfg)
+	want := []string{"libbar_ext", "libfoo_hal", "mkdtboimg", "my_custom_tool", "my_firmware_cfg"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("discoverKatiPartialAnalysisTargets() = %v, want %v", got, want)
+	}
+}

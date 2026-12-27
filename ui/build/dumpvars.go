@@ -496,6 +496,7 @@ func runMakeProductConfig(ctx Context, config Config) {
 	config.SetNinjaArgs(strings.Fields(makeVars["NINJA_GOALS"]))
 	config.SetTargetDevice(makeVars["TARGET_DEVICE"])
 	config.SetTargetDeviceDir(makeVars["TARGET_DEVICE_DIR"])
+	config.SetProductSoongNamespaces(strings.Fields(makeVars["PRODUCT_SOONG_NAMESPACES"]))
 	config.setupSandboxConfig(ctx, makeVars)
 
 	config.updateSisoConfigVars(makeVars)
