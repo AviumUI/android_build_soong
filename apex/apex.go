@@ -46,6 +46,7 @@ var sdvApexPattern = regexp.MustCompile(`^com\.(?:\w+\.)?sdv\.`)
 
 func init() {
 	registerApexBuildComponents(android.InitRegistrationContext)
+	android.AddMandatoryTargets("service-art.stubs.source.system_server")
 }
 
 func registerApexBuildComponents(ctx android.RegistrationContext) {

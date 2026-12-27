@@ -406,7 +406,8 @@ type config struct {
 
 	// Changes behavior based on whether Kati runs after soong_build, or if soong_build
 	// runs standalone.
-	katiEnabled bool
+	katiEnabled              bool
+	partialAnalysisRequested bool
 	katiSuffix  string
 
 	captureBuild      bool // true for tests, saves build parameters for each module
@@ -778,7 +779,8 @@ func initConfig(cmdArgs CmdArgs, availableEnv shared.EnvFileData) (*config, erro
 
 		buildFromSourceStub: cmdArgs.BuildFromSourceStub,
 
-		katiEnabled: cmdArgs.KatiEnabled,
+		katiEnabled:              cmdArgs.KatiEnabled,
+		partialAnalysisRequested: len(cmdArgs.PartialAnalysisTargets) > 0 || cmdArgs.PartialAnalysisTargetsFromFile != "",
 
 		checkbuild: cmdArgs.Checkbuild,
 	}
@@ -1214,6 +1216,10 @@ func (c *config) BuildWithJdk25() bool {
 
 func (c *config) KatiEnabled() bool {
 	return c.katiEnabled
+}
+
+func (c *config) PartialAnalysisRequested() bool {
+	return c.partialAnalysisRequested
 }
 
 func (c *config) ProductVariables() ProductVariables {
