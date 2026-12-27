@@ -22,6 +22,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -288,6 +290,26 @@ func parseAvailableEnv() shared.EnvFileData {
 	return result
 }
 
+
+func configureSoongGC(availableEnv map[string]string) {
+	if cmdlineArgs.NoGC {
+		return
+	}
+	gogcStr := strings.TrimSpace(availableEnv["SOONG_GOGC"])
+	if gogcStr != "" && !strings.EqualFold(gogcStr, "default") {
+		if strings.EqualFold(gogcStr, "off") {
+			debug.SetGCPercent(-1)
+		} else if v, err := strconv.Atoi(gogcStr); err == nil && v > 0 {
+			debug.SetGCPercent(v)
+		}
+	}
+	if memStr := strings.TrimSpace(availableEnv["SOONG_GOMEMLIMIT_MIB"]); memStr != "" {
+		if mib, err := strconv.ParseInt(memStr, 10, 64); err == nil && mib > 0 {
+			debug.SetMemoryLimit(mib * 1024 * 1024)
+		}
+	}
+}
+
 func main() {
 	flag.Parse()
 
@@ -303,6 +325,7 @@ func main() {
 	android.InitSandbox(topDir)
 
 	availableEnv := parseAvailableEnv()
+	configureSoongGC(availableEnv.Entries)
 
 	configuration, err := android.NewConfig(cmdlineArgs, availableEnv)
 	maybeQuit(err, "")

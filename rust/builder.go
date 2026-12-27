@@ -423,7 +423,7 @@ func transformSrctoCrate(ctx android.ModuleContext, main android.Path, deps Path
 		incrementalPath := android.PathForOutput(ctx, "rustc").String()
 
 		rustcFlags = append(rustcFlags, "-C incremental="+incrementalPath)
-	} else if ctx.Config().Eng() {
+	} else if ctx.Config().Eng() || ctx.Config().IsEnvTrue("SOONG_RUSTC_PARALLEL_CODEGEN") {
 		rustcFlags = append(rustcFlags, "-C codegen-units=16")
 	} else {
 		rustcFlags = append(rustcFlags, "-C codegen-units=1")
