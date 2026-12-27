@@ -25,6 +25,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"unicode"
 	"time"
 
 	"android/soong/android"
@@ -348,15 +349,26 @@ func main() {
 	ctx.SetIncrementalAnalysis(incremental)
 	ctx.SetPartialAnalysisTargets(cmdlineArgs.PartialAnalysisTargets)
 	ctx.SetPartialAnalysisTargetsFromFile(cmdlineArgs.PartialAnalysisTargetsFromFile)
-	ctx.SetMandatoryAnalysisTargets(android.FirstUniqueStrings(android.MandatoryTargets()))
+	mandatoryTargets := android.FirstUniqueStrings(android.MandatoryTargets())
+	for _, envKey := range []string{"SOONG_PARTIAL_ANALYSIS_EXTRA_TARGETS", "SOONG_KATI_AUTO_MANDATORY_TARGETS"} {
+		if extra := configuration.Getenv(envKey); extra != "" {
+			for _, t := range strings.FieldsFunc(extra, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+				if t != "" {
+					mandatoryTargets = append(mandatoryTargets, t)
+				}
+			}
+		}
+	}
+	ctx.SetMandatoryAnalysisTargets(android.FirstUniqueStrings(mandatoryTargets))
 	ctx.SetIncrementalDebugFile(cmdlineArgs.IncrementalDebugFile)
 
+	partialRequested := len(cmdlineArgs.PartialAnalysisTargets) > 0 || cmdlineArgs.PartialAnalysisTargetsFromFile != ""
 	if configuration.Getenv("SOONG_SPLIT_ALL_VARIANTS") == "true" ||
 		cmdlineArgs.Checkbuild ||
 		// Soong does not have sufficient information to determine if an androidmk module
 		// has a dependency on a non primary soong module variant.
-		// Analyze all variants in soong+make builds.
-		cmdlineArgs.KatiEnabled {
+		// Analyze all variants in soong+make builds unless partial analysis is explicitly requested.
+		(cmdlineArgs.KatiEnabled && !partialRequested) {
 		ctx.SetSplitAllVariants(true)
 	}
 

@@ -383,7 +383,11 @@ func (pb PrimaryBuilderFactory) primaryBuilderInvocation(config Config) bootstra
 			for _, available := range strings.Split(string(availableTargetsData), ",") {
 				availableTargetsMap[available] = true
 			}
-			for _, requested := range config.PartialAnalysisRequestedModulesFromArgs() {
+			requestedList := config.PartialAnalysisRequestedModulesFromArgs()
+			if !config.SkipKati() && !slices.Contains(requestedList, "droid") {
+				requestedList = append([]string{"droid"}, requestedList...)
+			}
+			for _, requested := range requestedList {
 				if _, exists := availableTargetsMap[requested]; !exists {
 					retriggerPartialAnalysis = true
 					break
@@ -728,6 +732,24 @@ func runSoong(ctx Context, config Config, enforceNoSoongOutput bool) {
 	// For Soong bootstrapping tests
 	if os.Getenv("ALLOW_MISSING_DEPENDENCIES") == "true" {
 		soongBuildEnv.Set("ALLOW_MISSING_DEPENDENCIES", "true")
+	}
+
+	// When running partial analysis with Kati enabled:
+	// 1) Ensure the `droid` sentinel is always included in requested partial targets so
+	//    Kati's PRODUCT_PACKAGES host-vs-target check (main.mk:1113) always sees device
+	//    variants and subsequent `m <module>` / `m bacon` calls reuse the same cached graph.
+	// 2) Auto-discover Soong tools and libraries referenced by the active device's Make files.
+	if !config.SkipKati() && config.IsPartialAnalysisEnabled() {
+		if config.partialAnalysisTargetsFromFile != "" {
+			req := config.PartialAnalysisRequestedModulesFromArgs()
+			if !slices.Contains(req, "droid") {
+				req = append([]string{"droid"}, req...)
+			}
+			writeValueIfChanged(ctx, config.partialAnalysisTargetsFromFile, strings.Join(req, ","))
+		}
+		if autoTargets := discoverKatiPartialAnalysisTargets(config); len(autoTargets) > 0 {
+			soongBuildEnv.Set("SOONG_KATI_AUTO_MANDATORY_TARGETS", strings.Join(autoTargets, ","))
+		}
 	}
 
 	func() {
