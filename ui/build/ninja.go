@@ -39,10 +39,23 @@ func runNinjaForBuild(ctx Context, config Config) {
 	runNinja(ctx, config, config.NinjaArgs())
 }
 
+func isN2DepfilePathError(line string) bool {
+	return strings.Contains(line, "used generated file ") &&
+		strings.Contains(line, ", but has no dependency path to it")
+}
+
 // Constructs and runs the Ninja command line with a restricted set of
 // environment variables. It's important to restrict the environment Ninja runs
 // for hermeticity reasons, and to avoid spurious rebuilds.
 func runNinja(ctx Context, config Config, ninjaArgs []string) {
+	if retryWithNinja := runNinjaOnce(ctx, config, config.ninjaCommand, ninjaArgs); retryWithNinja {
+		ctx.Status.Status("n2 hit stale depfile path check; retrying with ninja...")
+		ctx.Printf("Warning: n2 failed due to stale/untracked depfile dependency path check; retrying with ninja.\n")
+		runNinjaOnce(ctx, config, NINJA_NINJA, ninjaArgs)
+	}
+}
+
+func runNinjaOnce(ctx Context, config Config, ninjaCmd NinjaCommandType, ninjaArgs []string) (retryWithNinja bool) {
 	e := ctx.BeginTrace(metrics.PrimaryNinja, "ninja")
 	defer e.End()
 
@@ -64,7 +77,7 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 	}
 
 	sisoExperiments := []string{}
-	switch config.ninjaCommand {
+	switch ninjaCmd {
 	case NINJA_N2:
 		executable = config.N2Bin()
 		args = []string{
@@ -244,7 +257,7 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 		}
 
 		if config.ActionSandboxingType() == "nsjail" {
-			ninjaArgs = append(ninjaArgs, []string{
+			args = append(args, []string{
 				"-o", fmt.Sprintf("nsjail=%s", config.PrebuiltBuildTool("nsjail")),
 				"-o", fmt.Sprintf("nsjail_workdir=%s", filepath.Join(config.SoongOutDir(), "action_sandboxing_workdir")),
 			}...)
@@ -254,12 +267,12 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 
 	switch config.ActionSandboxingType() {
 	case "nsjail":
-		if config.ninjaCommand != NINJA_NINJA && config.ninjaCommand != NINJA_SISO {
-			ctx.Fatalf("Nsjail action sandboxing is not supported for %s, set SOONG_NINJA=ninja or SOONG_NINJA=siso", config.ninjaCommand)
+		if ninjaCmd != NINJA_NINJA && ninjaCmd != NINJA_SISO {
+			ctx.Fatalf("Nsjail action sandboxing is not supported for %s, set SOONG_NINJA=ninja or SOONG_NINJA=siso", ninjaCmd)
 		}
 	case "landlock":
-		if config.ninjaCommand != NINJA_SISO {
-			ctx.Fatalf("Landlock action sandboxing is not supported for %s, set SOONG_NINJA=siso", config.ninjaCommand)
+		if ninjaCmd != NINJA_SISO {
+			ctx.Fatalf("Landlock action sandboxing is not supported for %s, set SOONG_NINJA=siso", ninjaCmd)
 		}
 	case "":
 		// no action sandboxing
@@ -284,7 +297,7 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 	}
 
 	// TODO(b/346806126): implement this for the other ninjaCommand values.
-	switch config.ninjaCommand {
+	switch ninjaCmd {
 	case NINJA_NINJA:
 		switch config.NinjaWeightListSource() {
 		case NINJA_LOG:
@@ -295,9 +308,11 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 		case EXTERNAL_FILE:
 			fallthrough
 		case HINT_FROM_SOONG:
-			// The weight list is already copied/generated.
+			// The weight list may not exist when falling back from n2 to ninja.
 			ninjaWeightListPath := filepath.Join(config.OutDir(), ninjaWeightListFileName)
-			cmd.Args = append(cmd.Args, "-o", "usesweightlist="+ninjaWeightListPath)
+			if _, err := os.Stat(ninjaWeightListPath); err == nil {
+				cmd.Args = append(cmd.Args, "-o", "usesweightlist="+ninjaWeightListPath)
+			}
 		}
 	case NINJA_SISO:
 		if expsValue, ok := cmd.Environment.Get("SISO_EXPERIMENTS"); ok {
@@ -436,7 +451,7 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 
 	cmd.Environment.Set("DIST_DIR", config.DistDir())
 	cmd.Environment.Set("SHELL", "/bin/bash")
-	switch config.ninjaCommand {
+	switch ninjaCmd {
 	case NINJA_N2:
 		cmd.Environment.Set("RUST_BACKTRACE", "1")
 	default:
@@ -479,15 +494,31 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 	ctx.ExecutionMetrics.Start()
 	defer ctx.ExecutionMetrics.Finish(ExecutionMetricsFinishAdaptor{ctx})
 	ctx.Status.Status("Starting ninja...")
-	cmd.RunAndStreamOrFatal()
+	if ninjaCmd == NINJA_N2 && !config.Environment().IsEnvTrue("SOONG_N2_DISABLE_NINJA_FALLBACK") {
+		var sawDepfilePathErr bool
+		err := cmd.RunAndStreamWithLineCallback(func(line string) {
+			if isN2DepfilePathError(line) {
+				sawDepfilePathErr = true
+			}
+		})
+		if err != nil {
+			if sawDepfilePathErr {
+				return true
+			}
+			cmd.reportError(err)
+		}
+	} else {
+		cmd.RunAndStreamOrFatal()
+	}
 
 	// Post build execution.
-	if config.ninjaCommand == NINJA_SISO {
+	if ninjaCmd == NINJA_SISO {
 		distFile(ctx, config, config.SisoConfigFile(false), "soong_ui/siso")
 		distFile(ctx, config, config.SisoDepsFile(false), "soong_ui/siso")
 		distFile(ctx, config, config.SisoFsStateFile(false), "soong_ui/siso")
 		distFile(ctx, config, config.SisoFilegroupsFile(false), "soong_ui/siso")
 	}
+	return false
 }
 
 // A simple struct for checking if Ninja gets stuck, using timestamps.

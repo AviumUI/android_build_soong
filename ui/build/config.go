@@ -171,7 +171,8 @@ type configImpl struct {
 	ninjaArgs       []string
 	katiSuffix      string
 	targetDevice    string
-	targetDeviceDir string
+	targetDeviceDir        string
+	productSoongNamespaces []string
 	sandboxConfig   *SandboxConfig
 
 	// From the command line release config, only used when product config is skipped.
@@ -421,22 +422,26 @@ func newConfig(ctx Context, isDumpVar bool, args ...string) Config {
 		ret.incrementalBuildActionsExplicitlySet = true
 	}
 
-	if value, ok := ret.environ.Get("SOONG_PARTIAL_ANALYSIS"); ok {
-		ret.partialAnalysisTargets = value
-	} else if ret.environ.IsEnvTrue("SOONG_ATTEMPT_PARTIAL_ANALYSIS") {
-		// When true, soong will try to create a partial build graph.
-		// TODO: Remove one of these knobs for partial analysis.
-		ret.partialAnalysisTargetsFromFile = ret.PartialAnalysisRequestedModulesFromFile()
-		writeValueIfChanged(ctx, ret.PartialAnalysisRequestedModulesFromFile(), strings.Join(ret.PartialAnalysisRequestedModulesFromArgs(), ","))
-	} else {
-		// Clean the args file
-		for _, filePath := range []string{
-			ret.PartialAnalysisRequestedModulesFromFile(),
-			ret.PartialAnalysisAvailableModulesFromFile(),
-			ret.PartialAnalysisTimestamp(),
-		} {
-			if err := os.Remove(filePath); err != nil && !os.IsNotExist(err) {
-				ctx.Fatalf("Failed to remove file %s: %v", filePath, err)
+	if !isDumpVar {
+		fullRequested := ret.environ.IsEnvTrue("SOONG_FULL_ANALYSIS") ||
+			ret.checkbuild || ret.jsonModuleGraph || ret.soongDocs
+		if value, ok := ret.environ.Get("SOONG_PARTIAL_ANALYSIS"); ok && value != "" && value != "false" && !fullRequested {
+			ret.partialAnalysisTargets = value
+		} else if !fullRequested && (ret.environ.IsEnvTrue("SOONG_ATTEMPT_PARTIAL_ANALYSIS") || ret.environ.IsEnvTrue("SOONG_AUTO_PARTIAL_ANALYSIS")) {
+			if requestedTargets, ok := resolveAutoPartialAnalysisTargets(ret.arguments); ok && len(requestedTargets) > 0 {
+				ret.partialAnalysisTargetsFromFile = ret.PartialAnalysisRequestedModulesFromFile()
+			}
+		}
+		if ret.partialAnalysisTargets == "" && ret.partialAnalysisTargetsFromFile == "" {
+			// Clean the args file
+			for _, filePath := range []string{
+				ret.PartialAnalysisRequestedModulesFromFile(),
+				ret.PartialAnalysisAvailableModulesFromFile(),
+				ret.PartialAnalysisTimestamp(),
+			} {
+				if err := os.Remove(filePath); err != nil && !os.IsNotExist(err) {
+					ctx.Fatalf("Failed to remove file %s: %v", filePath, err)
+				}
 			}
 		}
 	}
@@ -2422,6 +2427,18 @@ func (c *configImpl) TargetDeviceDir() string {
 	return c.targetDeviceDir
 }
 
+func (c *configImpl) SetProductSoongNamespaces(ns []string) {
+	c.productSoongNamespaces = ns
+}
+
+func (c *configImpl) ProductSoongNamespaces() []string {
+	return c.productSoongNamespaces
+}
+
+func (c *configImpl) IsPartialAnalysisEnabled() bool {
+	return len(c.partialAnalysisTargets) > 0 || c.partialAnalysisTargetsFromFile != ""
+}
+
 func (c *configImpl) BuildDateTime() string {
 	return c.buildDateTime
 }
@@ -2681,15 +2698,8 @@ func (c *configImpl) PartialAnalysisTimestamp() string {
 }
 
 func (c *configImpl) PartialAnalysisRequestedModulesFromArgs() []string {
-	ret := c.arguments
-	if len(ret) == 0 {
-		// Default partial analysis to the `droid` soong device module.
-		return []string{"droid"}
+	if targets, ok := resolveAutoPartialAnalysisTargets(c.arguments); ok {
+		return targets
 	}
-	if slices.Contains(ret, "sync") {
-		// sync historically has been a phony target for rebuilding everything that goes on device.
-		// special-case the phony target to trigger partial analysis of droid.
-		return append(ret, "droid")
-	}
-	return ret
+	return c.arguments
 }

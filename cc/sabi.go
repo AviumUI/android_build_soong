@@ -431,7 +431,7 @@ func checkAbiDumpList(ctx android.SingletonContext, stubLibraries []string) {
 	}
 
 	checkAbiDumpListTimestamp := android.PathForOutput(ctx, "check-abi-dump-list-timestamp")
-	if len(errorMsg) > 0 {
+	if len(errorMsg) > 0 && !ctx.Config().PartialAnalysisRequested() {
 		android.ErrorRule(ctx, checkAbiDumpListTimestamp, errorMsg)
 	} else {
 		ctx.Build(pctx, android.BuildParams{
