@@ -32,7 +32,6 @@ func init() {
 // Register the gen_notice module type.
 func RegisterGenNoticeBuildComponents(ctx RegistrationContext) {
 	ctx.RegisterParallelSingletonType("gen_notice_build_rules", GenNoticeBuildRulesFactory).
-		SkipPartial().
 		AddToolDeps("textnotice", "htmlnotice", "xmlnotice")
 	ctx.RegisterModuleType("gen_notice", GenNoticeFactory)
 }
@@ -70,7 +69,7 @@ func (s *genNoticeBuildRules) GenerateBuildActions(ctx SingletonContext) {
 				modules = append(modules, mod)
 			}
 		}
-		if ctx.Failed() {
+		if ctx.Failed() || len(modules) == 0 {
 			return
 		}
 		out(ctx, gm.Output, ctx.ModuleName(m),
@@ -156,6 +155,10 @@ func (m *genNoticeModule) DepsMutator(ctx BottomUpMutatorContext) {
 		} else if len(missing) > 1 {
 			ctx.PropertyErrorf("for", "modules \"%s\" do not exist", strings.Join(missing, "\", \""))
 		}
+	}
+
+	if len(ctx.GetPartialAnalysisTargets()) > 0 && len(m.properties.For) > 0 {
+		ctx.AppendMandatoryAnalysisTargets(m.properties.For)
 	}
 
 	if proptools.Bool(m.properties.Html) {
