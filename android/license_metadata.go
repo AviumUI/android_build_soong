@@ -110,7 +110,7 @@ func buildLicenseMetadata(ctx *moduleContext, licenseMetadataFile WritablePath, 
 	sort.Strings(allDepMetadataArgs)
 	allDepOutputFiles = SortedUniquePaths(allDepOutputFiles)
 
-	var orderOnlyDeps Paths
+	var depMetadataPaths Paths
 	var args []string
 
 	if n := ctx.ModuleName(); n != "" {
@@ -145,11 +145,11 @@ func buildLicenseMetadata(ctx *moduleContext, licenseMetadataFile WritablePath, 
 		transitiveDeps := Paths(depset.New[Path](depset.TOPOLOGICAL, nil, allDepMetadataDepSets).ToList())
 		args = append(args,
 			JoinWithPrefix(proptools.NinjaAndShellEscapeListIncludingSpaces(transitiveDeps.Strings()), "-d "))
-		orderOnlyDeps = append(orderOnlyDeps, transitiveDeps...)
+		depMetadataPaths = append(depMetadataPaths, transitiveDeps...)
 	} else {
 		args = append(args,
 			JoinWithPrefix(proptools.NinjaAndShellEscapeListIncludingSpaces(allDepMetadataArgs), "-d "))
-		orderOnlyDeps = append(orderOnlyDeps, allDepMetadataFiles...)
+		depMetadataPaths = append(depMetadataPaths, allDepMetadataFiles...)
 	}
 
 	args = append(args,
@@ -181,7 +181,7 @@ func buildLicenseMetadata(ctx *moduleContext, licenseMetadataFile WritablePath, 
 	ctx.Build(pctx, BuildParams{
 		Rule:        licenseMetadataRule,
 		Output:      licenseMetadataFile,
-		OrderOnly:   orderOnlyDeps,
+		Implicits:   depMetadataPaths,
 		Description: "license metadata",
 		Args: map[string]string{
 			"args": strings.Join(args, " "),
