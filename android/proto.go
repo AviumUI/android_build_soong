@@ -24,7 +24,7 @@ import (
 )
 
 func init() {
-	AddMandatoryTargets("dep_fixer", "aprotoc")
+	AddMandatoryTargets("dep_fixer", "aprotoc", "protoc-gen-nanopb", "protoc-gen-javastream", "protoc-gen-javamicro", "protoc-gen-javanano", "protoc-gen-cppstream")
 }
 
 const (
