@@ -38,6 +38,7 @@ var pctx = android.NewPackageContext("android/soong/fsgen")
 
 func init() {
 	registerBuildComponents(android.InitRegistrationContext)
+	android.AddMandatoryTargets("adb_debug.test_harness.prop", "force_debuggable")
 }
 
 func registerBuildComponents(ctx android.RegistrationContext) {
