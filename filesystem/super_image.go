@@ -224,9 +224,22 @@ func (s *superImage) GenerateAndroidBuildActions(ctx android.ModuleContext) {
 			Text(tmpDir)
 
 		builder.Command().Textf("rm -rf %s", output.String())
-		builder.Command().Text("mv").Textf("%s/super_super.img", tmpDir).Output(output)
+		hasSuperBlockDev := android.InList("super", blockDevices)
+		if hasSuperBlockDev {
+			builder.Command().Text("mv").Textf("%s/super_super.img", tmpDir).Output(output)
+		} else {
+			// Retrofit dynamic partitions (e.g. blockDevices = [system, vendor]) have no "super"
+			// block device; build_super_image emits super_<dev>.img for each block device.
+			// Mirror the metadata device image to output so the super_image module has a valid
+			// primary output while exposing every super_<dev>.img in SubSuperImages.
+			primaryDev := proptools.String(s.properties.Metadata_device)
+			if primaryDev == "" || !android.InList(primaryDev, blockDevices) {
+				primaryDev = blockDevices[0]
+			}
+			builder.Command().Text("cp").Textf("%s/super_%s.img", tmpDir, primaryDev).Output(output)
+		}
 		for _, dev := range blockDevices {
-			if dev != "super" {
+			if !hasSuperBlockDev || dev != "super" {
 				subImg := android.PathForModuleOut(ctx, fmt.Sprintf("super_%s.img", dev))
 				builder.Command().Text("cp").Textf("%s/super_%s.img", tmpDir, dev).Output(subImg)
 				subSuperImages[dev] = subImg
