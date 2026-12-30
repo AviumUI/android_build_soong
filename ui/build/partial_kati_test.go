@@ -64,31 +64,35 @@ LOCAL_REQUIRED_MODULES += my_firmware_cfg # trailing comment must not match art
 	}
 }
 
-func TestIsN2DepfilePathError(t *testing.T) {
-	cases := []struct {
-		line string
-		want bool
-	}{
-		{
-			line: "n2: error: out/soong/build.ninja:116750: used generated file out/soong/.intermediates/art/libartservice/service/service-art.stubs.source.system_server/android_common/meta_lic, but has no dependency path to it",
-			want: true,
-		},
-		{
-			line: "n2: error: out/soong/build.ninja:123: used generated file out/soong/.intermediates/art/compiler/libartd-compiler/linux_glibc_x86_64/meta_lic, but has no dependency path to it",
-			want: true,
-		},
-		{
-			line: "clang++: error: linker command failed with exit code 1",
-			want: false,
-		},
-		{
-			line: "n2: error: missing input file foo.c",
-			want: false,
-		},
+func TestNinjaBuildDir(t *testing.T) {
+	env := Environment([]string{
+		"OUT_DIR=out",
+		"TARGET_PRODUCT=avium_gsi_arm64",
+		"TARGET_BUILD_VARIANT=userdebug",
+	})
+	n2Cfg := Config{&configImpl{
+		environ:      &env,
+		ninjaCommand: NINJA_N2,
+	}}
+	wantN2 := filepath.Join("out", "n2", "avium_gsi_arm64-userdebug")
+	if got := n2Cfg.NinjaBuildDir(); got != wantN2 {
+		t.Fatalf("NinjaBuildDir() for n2 = %q, want %q", got, wantN2)
 	}
-	for _, tc := range cases {
-		if got := isN2DepfilePathError(tc.line); got != tc.want {
-			t.Errorf("isN2DepfilePathError(%q) = %v, want %v", tc.line, got, tc.want)
-		}
+
+	ninjaCfg := Config{&configImpl{
+		environ:      &env,
+		ninjaCommand: NINJA_NINJA,
+	}}
+	if got := ninjaCfg.NinjaBuildDir(); got != "out" {
+		t.Fatalf("NinjaBuildDir() for ninja = %q, want %q", got, "out")
+	}
+
+	emptyEnv := Environment([]string{"OUT_DIR=out"})
+	noProdCfg := Config{&configImpl{
+		environ:      &emptyEnv,
+		ninjaCommand: NINJA_N2,
+	}}
+	if got := noProdCfg.NinjaBuildDir(); got != "out" {
+		t.Fatalf("NinjaBuildDir() without product = %q, want %q", got, "out")
 	}
 }

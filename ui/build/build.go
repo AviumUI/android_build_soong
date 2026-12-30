@@ -96,7 +96,7 @@ func SetupTempDir(ctx Context, config Config) {
 }
 
 var combinedBuildNinjaTemplate = template.Must(template.New("combined").Parse(`
-builddir = {{.OutDir}}
+builddir = {{.NinjaBuildDir}}
 {{if .UseRemoteBuild }}pool local_pool
  depth = {{.Parallel}}
 {{end -}}

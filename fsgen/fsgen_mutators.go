@@ -1278,6 +1278,15 @@ func fsPrePartialMutator(ctx android.BottomUpMutatorContext) {
 		ctx.AppendMandatoryAnalysisTargets(ctx.Config().ProductVariables().ProductHostPackages)
 		if ctx.Config().KatiEnabled() {
 			ctx.AppendMandatoryAnalysisTargets(katiDroidMandatoryTargets)
+			ctx.AppendMandatoryAnalysisTargets([]string{
+				"llndk.libraries.txt",
+				"xmlnotice",
+				"textnotice",
+				"compliance_checkshare",
+			})
+			for _, deps := range fsGenState.fsDeps {
+				ctx.AppendMandatoryAnalysisTargets(slices.Collect(maps.Keys(*deps)))
+			}
 		}
 	}
 
