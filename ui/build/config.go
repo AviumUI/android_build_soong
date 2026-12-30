@@ -167,13 +167,13 @@ type configImpl struct {
 	cipdAuthConfig                       CipdAuthConfigType
 
 	// From the product config
-	katiArgs        []string
-	ninjaArgs       []string
-	katiSuffix      string
-	targetDevice    string
+	katiArgs               []string
+	ninjaArgs              []string
+	katiSuffix             string
+	targetDevice           string
 	targetDeviceDir        string
 	productSoongNamespaces []string
-	sandboxConfig   *SandboxConfig
+	sandboxConfig          *SandboxConfig
 
 	// From the command line release config, only used when product config is skipped.
 	releaseConfigJSON string
@@ -1618,6 +1618,23 @@ func (c *configImpl) OutDir() string {
 		return outDir
 	}
 	return "out"
+}
+
+// NinjaBuildDir returns the builddir written to combined-<product>.ninja.
+// Under n2, isolate .n2_db per product and build variant so arch-agnostic
+// outputs (e.g. android_common APEX notices) never inherit stale discovered
+// deps from another product in a shared out/.n2_db.
+func (c *configImpl) NinjaBuildDir() string {
+	if c.ninjaCommand == NINJA_N2 {
+		if product, err := c.TargetProductOrErr(); err == nil && product != "" {
+			variant, _ := c.environ.Get("TARGET_BUILD_VARIANT")
+			if variant == "" {
+				variant = "default"
+			}
+			return filepath.Join(c.OutDir(), "n2", product+"-"+variant)
+		}
+	}
+	return c.OutDir()
 }
 
 func (c *configImpl) DistDir() string {

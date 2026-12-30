@@ -39,23 +39,11 @@ func runNinjaForBuild(ctx Context, config Config) {
 	runNinja(ctx, config, config.NinjaArgs())
 }
 
-func isN2DepfilePathError(line string) bool {
-	return strings.Contains(line, "used generated file ") &&
-		strings.Contains(line, ", but has no dependency path to it")
-}
-
 // Constructs and runs the Ninja command line with a restricted set of
 // environment variables. It's important to restrict the environment Ninja runs
 // for hermeticity reasons, and to avoid spurious rebuilds.
 func runNinja(ctx Context, config Config, ninjaArgs []string) {
-	if retryWithNinja := runNinjaOnce(ctx, config, config.ninjaCommand, ninjaArgs); retryWithNinja {
-		ctx.Status.Status("n2 hit stale depfile path check; retrying with ninja...")
-		ctx.Printf("Warning: n2 failed due to stale/untracked depfile dependency path check; retrying with ninja.\n")
-		runNinjaOnce(ctx, config, NINJA_NINJA, ninjaArgs)
-	}
-}
-
-func runNinjaOnce(ctx Context, config Config, ninjaCmd NinjaCommandType, ninjaArgs []string) (retryWithNinja bool) {
+	ninjaCmd := config.ninjaCommand
 	e := ctx.BeginTrace(metrics.PrimaryNinja, "ninja")
 	defer e.End()
 
@@ -477,8 +465,13 @@ func runNinjaOnce(ctx Context, config Config, ninjaCmd NinjaCommandType, ninjaAr
 	defer close(done)
 	ticker := time.NewTicker(ninjaHeartbeatDuration)
 	defer ticker.Stop()
+	logPath := filepath.Join(config.OutDir(), ninjaLogFileName)
+	if ninjaCmd == NINJA_N2 {
+		ensureDirectoriesExist(ctx, config.NinjaBuildDir())
+		logPath = filepath.Join(config.NinjaBuildDir(), ".n2_db")
+	}
 	ninjaChecker := &ninjaStucknessChecker{
-		logPath: filepath.Join(config.OutDir(), ninjaLogFileName),
+		logPath: logPath,
 	}
 	go func() {
 		for {
@@ -494,22 +487,7 @@ func runNinjaOnce(ctx Context, config Config, ninjaCmd NinjaCommandType, ninjaAr
 	ctx.ExecutionMetrics.Start()
 	defer ctx.ExecutionMetrics.Finish(ExecutionMetricsFinishAdaptor{ctx})
 	ctx.Status.Status("Starting ninja...")
-	if ninjaCmd == NINJA_N2 && !config.Environment().IsEnvTrue("SOONG_N2_DISABLE_NINJA_FALLBACK") {
-		var sawDepfilePathErr bool
-		err := cmd.RunAndStreamWithLineCallback(func(line string) {
-			if isN2DepfilePathError(line) {
-				sawDepfilePathErr = true
-			}
-		})
-		if err != nil {
-			if sawDepfilePathErr {
-				return true
-			}
-			cmd.reportError(err)
-		}
-	} else {
-		cmd.RunAndStreamOrFatal()
-	}
+	cmd.RunAndStreamOrFatal()
 
 	// Post build execution.
 	if ninjaCmd == NINJA_SISO {
@@ -518,7 +496,6 @@ func runNinjaOnce(ctx Context, config Config, ninjaCmd NinjaCommandType, ninjaAr
 		distFile(ctx, config, config.SisoFsStateFile(false), "soong_ui/siso")
 		distFile(ctx, config, config.SisoFilegroupsFile(false), "soong_ui/siso")
 	}
-	return false
 }
 
 // A simple struct for checking if Ninja gets stuck, using timestamps.

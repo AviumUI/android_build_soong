@@ -1278,6 +1278,12 @@ func fsPrePartialMutator(ctx android.BottomUpMutatorContext) {
 		ctx.AppendMandatoryAnalysisTargets(ctx.Config().ProductVariables().ProductHostPackages)
 		if ctx.Config().KatiEnabled() {
 			ctx.AppendMandatoryAnalysisTargets(katiDroidMandatoryTargets)
+			ctx.AppendMandatoryAnalysisTargets([]string{"llndk.libraries.txt"})
+			if ctx.Config().DevicePrimaryArchType() != android.Riscv64 {
+				for _, vndkVersion := range ctx.Config().DeviceConfig().ExtraVndkVersions() {
+					ctx.AppendMandatoryAnalysisTargets([]string{"com.android.vndk.v" + vndkVersion})
+				}
+			}
 		}
 	}
 
