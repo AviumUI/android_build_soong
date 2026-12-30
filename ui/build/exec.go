@@ -196,10 +196,9 @@ func (c *Cmd) RunAndPrintOrFatal() {
 	c.reportError(err)
 }
 
-// RunAndStreamWithLineCallback runs the command while streaming output lines,
-// invoking onLine (if non-nil) for each line, and returns the Wait error without
-// calling fatal.
-func (c *Cmd) RunAndStreamWithLineCallback(onLine func(line string)) error {
+// RunAndStreamOrFatal will run the command, while running print
+// any output, then handle any errors with a call to fatal
+func (c *Cmd) RunAndStreamOrFatal() {
 	out, err := c.StdoutPipe()
 	if err != nil {
 		c.fatal(err.Error())
@@ -215,11 +214,7 @@ func (c *Cmd) RunAndStreamWithLineCallback(onLine func(line string)) error {
 		// Attempt to read whole lines, but write partial lines that are too long to fit in the buffer or hit EOF
 		line, err := buf.ReadString('\n')
 		if line != "" {
-			trimmed := strings.TrimSuffix(line, "\n")
-			if onLine != nil {
-				onLine(trimmed)
-			}
-			st.Print(trimmed)
+			st.Print(strings.TrimSuffix(line, "\n"))
 		} else if err == io.EOF {
 			break
 		} else if err != nil {
@@ -229,12 +224,5 @@ func (c *Cmd) RunAndStreamWithLineCallback(onLine func(line string)) error {
 
 	err = c.Wait()
 	st.Finish()
-	return err
-}
-
-// RunAndStreamOrFatal will run the command, while running print
-// any output, then handle any errors with a call to fatal
-func (c *Cmd) RunAndStreamOrFatal() {
-	err := c.RunAndStreamWithLineCallback(nil)
 	c.reportError(err)
 }

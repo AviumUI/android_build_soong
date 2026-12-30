@@ -159,6 +159,7 @@ func buildNoticeOutputFromLicenseMetadata(
 
 	cmd := rule.Command().
 		BuiltTool(tool).
+		Flag("--omit_meta_lic_deps").
 		FlagWithOutput("-o ", outputFile).
 		FlagWithDepFile("-d ", depsFile)
 
