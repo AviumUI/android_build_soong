@@ -147,7 +147,11 @@ func resolveAutoPartialAnalysisTargets(args []string) ([]string, bool) {
 		if fullAnalysisOnlyGoals[arg] {
 			return nil, false
 		}
-		if isDroidMappedGoal(arg) {
+		if arg == "otatools-package" {
+			// A host java_genrule, not just a Make alias for droid.
+			add("droid")
+			add(arg)
+		} else if isDroidMappedGoal(arg) {
 			add("droid")
 		} else {
 			add(arg)

@@ -3209,3 +3209,9 @@ func (a *apexBundle) setProguardInfosProvider(ctx android.ModuleContext) {
 		android.SetProvider(ctx, java.ProguardProvider, proguardInfos)
 	}
 }
+
+// Identify other install contributors for a system-server dexpreopt file.
+// APEX bundles have a common device variant.
+func (a *apexBundle) PartialSystemServerFragments(ctx android.BottomUpMutatorContext) []string {
+	return android.PartialDeviceCommonNames(ctx, &a.properties.Systemserverclasspath_fragments)
+}

@@ -133,6 +133,7 @@ func NewNameResolver(config NameResolverConfig) *NameResolver {
 
 func (r *NameResolver) newNamespace(path string) *Namespace {
 	namespace := NewNamespace(path)
+	namespace.resolver = r
 
 	namespace.exportToKati = r.namespaceExportFilter(namespace)
 
@@ -162,7 +163,7 @@ func (r *NameResolver) addNamespace(namespace *Namespace) (err error) {
 		// the top of the file, so we forbid declaring namespaces after anything else.
 		return fmt.Errorf("a namespace must be the first module in the file")
 	}
-	if (namespace.exportToKati) {
+	if namespace.exportToKati {
 		r.rootNamespace.visibleNamespaces = append(r.rootNamespace.visibleNamespaces, namespace)
 	}
 	r.sortedNamespaces.add(namespace)
@@ -420,39 +421,38 @@ func (r *NameResolver) UniqueName(ctx blueprint.NamespaceContext, name string) (
 
 var _ blueprint.NameInterface = (*NameResolver)(nil)
 
-// sourceNamespaceFor resolves the namespace containing sourceName as seen from n,
-// and reports whether that source namespace can in turn see modules of n.
-func (n *Namespace) sourceNamespaceFor(sourceName string) (sourceNs *Namespace, canSee bool) {
-	if n == nil || n.visibleNamespaces == nil {
-		return n, true
+// Resolve qualified references through the same directory lookup as ModuleFromName.
+// The returned key always uses the actual namespace and the local group name.
+func (n *Namespace) sourceNamespaceFor(name string) (*Namespace, string, bool) {
+	if n == nil {
+		return nil, name, false
+	}
+	if n.resolver != nil {
+		if path, local, qualified := n.resolver.parseFullyQualifiedName(name); qualified {
+			return n.resolver.findNamespace(path), local, false
+		}
 	}
 	for _, candidate := range n.visibleNamespaces {
-		if _, found := candidate.moduleContainer.ModuleFromName(sourceName, nil); !found {
+		if _, found := candidate.moduleContainer.ModuleFromName(name, nil); !found {
 			continue
 		}
 		if candidate == n || candidate.visibleNamespaces == nil {
-			return candidate, true
+			return candidate, name, true
 		}
 		for _, visible := range candidate.visibleNamespaces {
 			if visible == n {
-				return candidate, true
+				return candidate, name, true
 			}
 		}
-		return candidate, false
+		return candidate, name, false
 	}
-	return nil, true
-}
-
-// sourceCanSeeModule reports whether the namespace that the module named sourceName
-// resolves to from this namespace can in turn see modules of this namespace.
-func (n *Namespace) sourceCanSeeModule(sourceName string) bool {
-	_, canSee := n.sourceNamespaceFor(sourceName)
-	return canSee
+	return nil, name, false
 }
 
 type Namespace struct {
 	blueprint.NamespaceMarker
-	Path string
+	resolver *NameResolver
+	Path     string
 
 	// names of namespaces listed as imports by this namespace
 	importedNamespaceNames []string

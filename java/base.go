@@ -4193,3 +4193,9 @@ func AppendToUnpackagedHeaderJarsInClasspathAllowlist(names ...string) {
 		useUnpackagedHeaderJarsInClasspathAllowlist[name] = true
 	}
 }
+
+// HasPartialLogtags checks declarations after defaults, before graph pruning.
+// Filegroup expansion and excluded sources still use normal dependency resolution.
+func (j *Module) HasPartialLogtags(ctx android.BottomUpMutatorContext) bool {
+	return hasSrcExt(android.PartialDeviceCommonNames(ctx, &j.properties.Srcs), ".logtags")
+}
