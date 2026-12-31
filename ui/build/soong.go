@@ -388,7 +388,15 @@ func (pb PrimaryBuilderFactory) primaryBuilderInvocation(ctx Context, config Con
 				if !config.SkipKati() && !slices.Contains(requestedList, "droid") {
 					requestedList = append([]string{"droid"}, requestedList...)
 				}
+				// A transitive group may have only a subset of its variants and no
+				// top-level phony at all. Only reuse previously requested roots.
+				lastRoots, readErr := os.ReadFile(pb.config.partialAnalysisRequestFile())
+				previous := strings.Split(string(lastRoots), ",")
 				for _, requested := range requestedList {
+					if readErr != nil || !slices.Contains(previous, requested) {
+						retriggerPartialAnalysis = true
+						break
+					}
 					if _, exists := availableTargetsMap[requested]; !exists {
 						retriggerPartialAnalysis = true
 						break

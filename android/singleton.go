@@ -154,6 +154,9 @@ type SingletonContext interface {
 	GetIncrementalAnalysis() bool
 	GetIncrementalEnabled() bool
 
+	// IsPartialAnalysis reflects the actual graph, not the requested analysis mode.
+	IsPartialAnalysis() bool
+
 	// OtherModuleNamespace returns the namespace of the module.
 	OtherModuleNamespace(module ModuleOrProxy) *Namespace
 

@@ -170,3 +170,12 @@ func (fg *fileGroup) TrackFileExtensions(ctx BottomUpMutatorContext) {
 
 	SetFileExtensionProvider(ctx, set)
 }
+
+// PartialLogtagSources exposes declared source references before path deps exist.
+func (fg *fileGroup) PartialLogtagSources(ctx BottomUpMutatorContext) []string {
+	var srcs []string
+	for _, p := range []*proptools.Configurable[[]string]{&fg.properties.Srcs, &fg.properties.Device_common_srcs, &fg.properties.Device_first_srcs} {
+		srcs = append(srcs, PartialDeviceCommonNames(ctx, p)...)
+	}
+	return srcs
+}

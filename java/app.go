@@ -1661,6 +1661,10 @@ func (a *AndroidApp) productCharacteristicsRROPackageName() string {
 	return proptools.String(a.appProperties.ProductCharacteristicsRROPackageName)
 }
 
+func (a *AndroidApp) PartialCharacteristicsRro() string {
+	return a.productCharacteristicsRROPackageName()
+}
+
 func (a *AndroidApp) productCharacteristicsRROManifestModuleName() string {
 	return proptools.String(a.appProperties.ProductCharacteristicsRROManifestModuleName)
 }

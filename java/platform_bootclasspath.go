@@ -148,7 +148,9 @@ func (b *platformBootclasspathModule) DepsMutator(ctx android.BottomUpMutatorCon
 	for _, bootImageModuleName := range bootImageModuleNames {
 		implLibName := implLibraryModuleName(bootImageModuleName)
 		if ctx.OtherModuleExists(implLibName) {
-			ctx.AddFarVariationDependencies(nil, platformBootclasspathImplLibDepTag, implLibName)
+			// In a partial build an implementation library may have no already-created
+			// variant. Request the Android common variant explicitly.
+			ctx.AddFarVariationDependencies(ctx.Config().AndroidCommonTarget.Variations(), platformBootclasspathImplLibDepTag, implLibName)
 		}
 	}
 

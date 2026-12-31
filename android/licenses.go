@@ -126,6 +126,12 @@ func licensesPackageMapper(ctx BottomUpMutatorContext) {
 
 	licenses := getLicenses(ctx, p)
 
+	// NOTICE and SBOM consume package records independently of module licenses.
+	// The package name is not a normal dependency of its members.
+	if len(licenses) > 0 {
+		ctx.AppendMandatoryAnalysisTargets([]string{ctx.ModuleName()})
+	}
+
 	dir := ctx.ModuleDir()
 	c := makeLicensesContainer(licenses)
 	moduleToPackageDefaultLicensesMap(ctx.Config()).Store(dir, c)

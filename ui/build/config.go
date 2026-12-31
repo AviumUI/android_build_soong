@@ -304,7 +304,7 @@ func loadEnvConfig(ctx Context, config *configImpl, bc string) error {
 		envConfigDir,
 	}
 	for _, dir := range configDirs {
-		cfgFile := filepath.Join(os.Getenv("TOP"), dir, fmt.Sprintf("%s.%s", bc, jsonSuffix))
+		cfgFile := shared.JoinPath(os.Getenv("TOP"), dir, fmt.Sprintf("%s.%s", bc, jsonSuffix))
 		envVarsJSON, err := os.ReadFile(cfgFile)
 		if os.IsNotExist(err) {
 			continue
@@ -433,6 +433,21 @@ func newConfig(ctx Context, isDumpVar bool, args ...string) Config {
 		ret.environ.Set("OUT_DIR", outDir)
 	}
 
+	// loadEnvConfig needs to know what the OUT_DIR is, so it should
+	// be called after we determine the appropriate out directory.
+	bc := os.Getenv("ANDROID_BUILD_ENVIRONMENT_CONFIG")
+
+	if bc != "" {
+		if err := loadEnvConfig(ctx, ret, bc); err != nil {
+			ctx.Fatalln("Failed to parse env config files:", err)
+		}
+		if !ret.canSupportRBE() {
+			// Explicitly set USE_RBE env variable to false when we cannot run
+			// an RBE build to avoid ninja local execution pool issues.
+			ret.environ.Set("USE_RBE", "false")
+		}
+	}
+
 	if !isDumpVar {
 		fullRequested := ret.environ.IsEnvTrue("SOONG_FULL_ANALYSIS") ||
 			ret.checkbuild || ret.jsonModuleGraph || ret.soongDocs
@@ -459,21 +474,6 @@ func newConfig(ctx Context, isDumpVar bool, args ...string) Config {
 		// soong_build generates ninja hint depending on ninja log existence.
 		// Set it "depend" to avoid soong re-run due to env variable change.
 		ret.environ.Set("SOONG_GENERATES_NINJA_HINT", "depend")
-	}
-
-	// loadEnvConfig needs to know what the OUT_DIR is, so it should
-	// be called after we determine the appropriate out directory.
-	bc := os.Getenv("ANDROID_BUILD_ENVIRONMENT_CONFIG")
-
-	if bc != "" {
-		if err := loadEnvConfig(ctx, ret, bc); err != nil {
-			ctx.Fatalln("Failed to parse env config files:", err)
-		}
-		if !ret.canSupportRBE() {
-			// Explicitly set USE_RBE env variable to false when we cannot run
-			// an RBE build to avoid ninja local execution pool issues.
-			ret.environ.Set("USE_RBE", "false")
-		}
 	}
 
 	rbeValue, rbeOk := ret.environ.GetBool("USE_RBE")

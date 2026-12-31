@@ -4193,3 +4193,9 @@ func AppendToUnpackagedHeaderJarsInClasspathAllowlist(names ...string) {
 		useUnpackagedHeaderJarsInClasspathAllowlist[name] = true
 	}
 }
+
+// PartialLogtagSources returns candidates for the global event log. Actual
+// expansion and exclusion remain the responsibility of the source producer.
+func (j *Module) PartialLogtagSources(ctx android.BottomUpMutatorContext) []string {
+	return android.PartialCommonSources(ctx, &j.properties, func(p *CommonProperties) *proptools.Configurable[[]string] { return &p.Srcs })
+}

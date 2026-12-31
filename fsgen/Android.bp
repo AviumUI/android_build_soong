@@ -8,6 +8,7 @@ bootstrap_go_package {
     deps: [
         "blueprint",
         "blueprint-parser",
+        "blueprint-pathtools",
         "blueprint-proptools",
         "soong",
         "soong-android",
@@ -39,6 +40,7 @@ bootstrap_go_package {
         "desktop_images_test.go",
         "filesystem_creator_test.go",
         "fsgen_mutators_test.go",
+        "partial_logtags_test.go",
     ],
     pluginFor: ["soong_build"],
     visibility: ["//visibility:public"],

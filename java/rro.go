@@ -479,3 +479,7 @@ func (a *AutogenRuntimeResourceOverlay) TargetSdkVersion(ctx android.EarlyModule
 func (a *AutogenRuntimeResourceOverlay) InstallInProduct() bool {
 	return a.ProductSpecific()
 }
+
+func (a *AutogenRuntimeResourceOverlay) PartialRroBase() string {
+	return proptools.String(a.properties.Base)
+}

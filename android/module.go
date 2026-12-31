@@ -4118,3 +4118,135 @@ func GetInstallFilesCommon(common *CommonModuleInfo) InstallFilesInfo {
 func GetInstallFiles(ctx OtherModuleProviderContext, module ModuleOrProxy) InstallFilesInfo {
 	return GetInstallFilesCommon(OtherModuleProviderOrDefault(ctx, module, CommonModuleInfoProvider))
 }
+
+// Configurable required lists are read before arch and OS variants exist.
+// Use the configured targets as a conservative union for pruning only. The
+// real deps mutator still evaluates each selected variant and diagnoses errors.
+type requiredTargetEvaluator struct {
+	proptools.ConfigurableEvaluator
+	target Target
+}
+
+func (e requiredTargetEvaluator) EvaluateConfiguration(c proptools.ConfigurableCondition, property string) proptools.ConfigurableValue {
+	if c.NumArgs() == 0 {
+		switch c.FunctionName() {
+		case "arch":
+			return proptools.ConfigurableValueString(e.target.Arch.ArchType.Name)
+		case "os":
+			return proptools.ConfigurableValueString(e.target.Os.Name)
+		}
+	}
+	return e.ConfigurableEvaluator.EvaluateConfiguration(c, property)
+}
+
+// PartialRequiredNames gathers potential installation dependencies. Include
+// optional host tools even when they are not top-level product packages.
+func PartialRequiredNames(ctx BottomUpMutatorContext) []string {
+	m := ctx.Module()
+	b := m.base()
+	var names []string
+	names = append(names, m.HostRequiredModuleNames()...)
+	names = append(names, m.TargetRequiredModuleNames()...)
+	cfg := ctx.Config()
+	eval := requiredTargetEvaluator{m.ConfigurableEvaluator(ctx), cfg.AndroidCommonTarget}
+	add := func(v *proptools.Configurable[[]string]) {
+		if v == nil {
+			return
+		}
+		option, err := v.GetOrErr(eval)
+		if err == nil {
+			names = append(names, option.GetOrDefault(nil)...)
+		}
+	}
+	var archProps []interface{}
+	for i, props := range b.archProperties {
+		if b.GetProperties()[i] == &b.baseProperties {
+			for _, raw := range props {
+				root := raw.(*archPropRoot)
+				if !reflect.ValueOf(root.Arch).IsZero() || !reflect.ValueOf(root.Multilib).IsZero() || !reflect.ValueOf(root.Target).IsZero() {
+					archProps = append(archProps, raw)
+				}
+			}
+			break
+		}
+	}
+	collect := func(target Target) {
+		eval.target = target
+		add(&b.baseProperties.Required)
+		add(&b.baseProperties.Vintf_fragment_modules)
+		if len(archProps) > 0 {
+			// Use the existing target and arch property merging code on private
+			// storage. Never modify the originals before the real variant split.
+			var extra baseProperties
+			shadow := ModuleBase{archProperties: [][]interface{}{archProps}, registerProps: []interface{}{&extra}}
+			shadow.commonProperties.CompileOS = target.Os
+			shadow.commonProperties.CompileTarget = target
+			shadow.setOSProperties(ctx)
+			shadow.setArchProperties(ctx)
+			add(&extra.Required)
+			names = append(names, extra.Host_required...)
+			names = append(names, extra.Target_required...)
+		}
+	}
+	collect(cfg.AndroidCommonTarget)
+	collect(cfg.BuildOSCommonTarget)
+	for _, targets := range cfg.Targets {
+		for _, t := range targets {
+			collect(t)
+		}
+	}
+	return FirstUniqueStrings(names)
+}
+
+// PartialDeviceCommonNames evaluates device-common installation inputs
+// before variant splitting. The real mutator validates the selected branch.
+func PartialDeviceCommonNames(ctx BottomUpMutatorContext, prop *proptools.Configurable[[]string]) []string {
+	v, err := prop.GetOrErr(requiredTargetEvaluator{ctx.Module().ConfigurableEvaluator(ctx), ctx.Config().AndroidCommonTarget})
+	if err != nil {
+		return nil
+	}
+	return v.GetOrDefault(nil)
+}
+
+// PartialCommonSources includes source branches that are selected only after
+// the OS transition. Merge into private properties as in PartialRequiredNames.
+func PartialCommonSources[T any](ctx BottomUpMutatorContext, props *T, srcs func(*T) *proptools.Configurable[[]string]) []string {
+	b := ctx.Module().base()
+	var blocks []interface{}
+	for i, arch := range b.archProperties {
+		if b.GetProperties()[i] != props {
+			continue
+		}
+		for _, raw := range arch {
+			if !reflect.ValueOf(raw.(*archPropRoot).Target).IsZero() {
+				blocks = append(blocks, raw)
+			}
+		}
+		break
+	}
+	var candidates []string
+	collect := func(t Target) {
+		eval := requiredTargetEvaluator{ctx.Module().ConfigurableEvaluator(ctx), t}
+		add := func(v *T) {
+			if opt, err := srcs(v).GetOrErr(eval); err == nil {
+				candidates = append(candidates, opt.GetOrDefault(nil)...)
+			}
+		}
+		add(props)
+		if len(blocks) > 0 {
+			var extra T
+			shadow := ModuleBase{archProperties: [][]interface{}{blocks}, registerProps: []interface{}{&extra}}
+			shadow.commonProperties.CompileOS = t.Os
+			shadow.commonProperties.CompileTarget = t
+			shadow.setOSProperties(ctx)
+			add(&extra)
+		}
+	}
+	if b.DeviceSupported() {
+		collect(ctx.Config().AndroidCommonTarget)
+	}
+	if b.HostSupported() {
+		collect(ctx.Config().BuildOSCommonTarget)
+	}
+	return FirstUniqueStrings(candidates)
+}
