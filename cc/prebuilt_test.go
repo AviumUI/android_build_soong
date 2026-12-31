@@ -609,3 +609,161 @@ func TestMissingVariantInModuleSdk(t *testing.T) {
 	android.AssertBoolEquals(t, fmt.Sprintf("expected dependency from libfoo to source libbar"), true,
 		android.HasDirectDep(ctx, libfoo, sourceLibBar))
 }
+
+func TestPrebuiltSourceModuleNamePartialAnalysis(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		roots    string
+		extra    string
+		explicit bool
+	}{
+		{"partial", "libfoo", "", false},
+		{"partial explicit", "libfoo", "", true},
+		{"partial select arch", "libfoo", `enabled: select(arch(), {"arm64": true, default: false}),`, false},
+		{"partial target android enabled", "libfoo", `enabled: false, target: {android: {enabled: true}},`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bp := `
+				cc_library_shared {
+					name: "libfoo",
+					shared_libs: ["libbar"],
+					split_all_variants: true,
+				}
+				cc_library_shared {
+					name: "libbar",
+					split_all_variants: true,
+				}
+				cc_prebuilt_library_shared {
+					name: "libbar.v2",
+					source_module_name: "libbar",
+					stem: "libbar",
+					prefer: true,
+					srcs: ["libbar.so"],
+					` + tc.extra + `
+				}
+			`
+			env := map[string]string{}
+			if tc.explicit {
+				env["SOONG_PARTIAL_ANALYSIS"] = tc.roots
+			}
+			ctx := testPrebuilt(t, bp, android.MockFS{"libbar.so": nil, "crtx.o": nil},
+				android.FixtureModifyContext(func(c *android.TestContext) {
+					c.SetPartialAnalysisTargets(tc.roots)
+				}),
+				android.FixtureMergeEnv(env),
+			)
+			v := "android_arm64_armv8-a_shared"
+			user := ctx.ModuleForTests(t, "libfoo", v).Module()
+			src := ctx.ModuleForTests(t, "libbar", v).Module()
+			if android.HasDirectDep(ctx, user, src) {
+				t.Fatalf("libfoo still depends on source libbar")
+			}
+			pre := ctx.ModuleForTests(t, "prebuilt_libbar.v2", v).Module()
+			if !android.HasDirectDep(ctx, user, pre) {
+				t.Fatalf("libfoo missing dependency on preferred prebuilt_libbar.v2")
+			}
+		})
+	}
+}
+
+func TestPrebuiltUnrelatedNotActivatedInPartialAnalysis(t *testing.T) {
+	t.Parallel()
+	for _, variant := range []string{"unrelated", "disabled", "same-name"} {
+		t.Run(variant, func(t *testing.T) {
+			name := "libunused.v2"
+			extra := ""
+			if variant == "disabled" {
+				extra = "enabled: false,"
+			}
+			if variant == "same-name" {
+				name = "libunused"
+			}
+			bp := `
+				cc_library_shared { name: "libtarget" }
+				cc_library_shared { name: "libunused" }
+				cc_prebuilt_library_shared {
+					name: "` + name + `",
+					source_module_name: "libunused",
+					stem: "libunused",
+					prefer: false,
+					srcs: ["libunused.so"],
+					shared_libs: ["libnotpresent"],
+					` + extra + `
+				}
+			`
+			ctx := testPrebuilt(t, bp, android.MockFS{"libunused.so": nil, "crtx.o": nil},
+				android.FixtureModifyContext(func(c *android.TestContext) {
+					c.SetPartialAnalysisTargets("libtarget")
+				}),
+			)
+			for _, v := range ctx.ModuleVariantsForTests("prebuilt_" + name) {
+				if v != "" {
+					t.Fatalf("unrelated prebuilt_%s unexpectedly created non-empty variant %q", name, v)
+				}
+			}
+		})
+	}
+}
+
+func TestPrebuiltSourceModuleNameOnDemandPartialAnalysis(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		roots    string
+		extra    string
+		explicit bool
+	}{
+		{"full", "", "", false},
+		{"prebuilt arg", "prebuilt_libbar.v2,libfoo", "", false},
+		{"base arg", "libbar,libfoo", "", false},
+		{"partial", "libfoo", "", false},
+		{"partial explicit", "libfoo", "", true},
+		{"full select arch", "", `enabled: select(arch(), {"arm64": true, default: false}),`, false},
+		{"partial select arch", "libfoo", `enabled: select(arch(), {"arm64": true, default: false}),`, false},
+		{"full target android enabled", "", `enabled: false, target: {android: {enabled: true}},`, false},
+		{"partial target android enabled", "libfoo", `enabled: false, target: {android: {enabled: true}},`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bp := `
+				cc_library_shared {
+					name: "libfoo",
+					shared_libs: ["libbar"],
+				}
+				cc_library_shared {
+					name: "libbar",
+				}
+				cc_prebuilt_library_shared {
+					name: "libbar.v2",
+					source_module_name: "libbar",
+					stem: "libbar",
+					prefer: true,
+					srcs: ["libbar.so"],
+					` + tc.extra + `
+				}
+			`
+			env := map[string]string{}
+			if tc.explicit {
+				env["SOONG_PARTIAL_ANALYSIS"] = tc.roots
+			}
+			ctx := testPrebuilt(t, bp, android.MockFS{"libbar.so": nil, "crtx.o": nil},
+				android.FixtureModifyContext(func(c *android.TestContext) {
+					c.SetPartialAnalysisTargets(tc.roots)
+				}),
+				android.FixtureMergeEnv(env),
+			)
+			v := "android_arm64_armv8-a_shared"
+			user := ctx.ModuleForTests(t, "libfoo", v).Module()
+			src := ctx.ModuleForTests(t, "libbar", v).Module()
+			if android.HasDirectDep(ctx, user, src) {
+				t.Fatalf("libfoo still depends on source libbar")
+			}
+			pre := ctx.ModuleForTests(t, "prebuilt_libbar.v2", v).Module()
+			if !android.HasDirectDep(ctx, user, pre) {
+				t.Fatalf("libfoo missing dependency on preferred prebuilt_libbar.v2")
+			}
+		})
+	}
+}

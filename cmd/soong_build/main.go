@@ -118,7 +118,7 @@ func needToWriteNinjaHint(ctx *android.Context) bool {
 	case "always":
 		return true
 	case "depend":
-		if _, err := os.Stat(filepath.Join(topDir, ctx.Config().OutDir(), ".ninja_log")); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(shared.JoinPath(topDir, ctx.Config().OutDir(), ".ninja_log")); errors.Is(err, os.ErrNotExist) {
 			return true
 		}
 	}
@@ -163,7 +163,7 @@ func writeNinjaHint(ctx *android.Context) error {
 	for output, weight := range outputsMap {
 		outputBuilder.WriteString(fmt.Sprintf("%s,%d\n", output, weight))
 	}
-	weightListFile := filepath.Join(topDir, ctx.Config().OutDir(), ".ninja_weight_list")
+	weightListFile := shared.JoinPath(topDir, ctx.Config().OutDir(), ".ninja_weight_list")
 
 	err := os.WriteFile(weightListFile, []byte(outputBuilder.String()), 0644)
 	if err != nil {
@@ -198,8 +198,8 @@ func incrementalValid(config android.Config, configCacheFile string) (*ConfigCac
 	maybeQuit(err, "")
 
 	newConfigCache.AvailableEnvHash, err = proptools.CalculateHashReflection(data)
-	newConfigCache.ProductVariableFileTimestamp = getFileTimestamp(filepath.Join(topDir, cmdlineArgs.SoongVariables))
-	newConfigCache.SoongBuildFileTimestamp = getFileTimestamp(filepath.Join(topDir, config.HostToolDir(), "soong_build"))
+	newConfigCache.ProductVariableFileTimestamp = getFileTimestamp(shared.JoinPath(topDir, cmdlineArgs.SoongVariables))
+	newConfigCache.SoongBuildFileTimestamp = getFileTimestamp(shared.JoinPath(topDir, config.HostToolDir(), "soong_build"))
 	//TODO(b/344917959): out/soong/dexpreopt.config might need to be checked as well.
 
 	file, err := os.Open(configCacheFile)
@@ -338,7 +338,7 @@ func main() {
 	android.StartBackgroundMetrics(configuration)
 
 	var configCache *ConfigCache
-	configFile := filepath.Join(topDir, ctx.Config().OutDir(), configCacheFile)
+	configFile := shared.JoinPath(topDir, ctx.Config().OutDir(), configCacheFile)
 	incremental := false
 	// Tie incremental analysis to soong-only for now.
 	ctx.SetIncrementalEnabled(cmdlineArgs.IncrementalBuildActions && !cmdlineArgs.KatiEnabled)

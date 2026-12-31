@@ -52,5 +52,8 @@ blueprint_go_binary {
         "main.go",
         "writedocs.go",
     ],
+    testSrcs: [
+        "main_test.go",
+    ],
     primaryBuilder: true,
 }

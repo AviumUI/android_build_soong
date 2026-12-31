@@ -17,7 +17,9 @@ package android
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/google/blueprint"
 	"github.com/google/blueprint/proptools"
@@ -424,8 +426,83 @@ func GetEmbeddedPrebuilt(module Module) *Prebuilt {
 	return nil
 }
 
+type prebuiltSourceKey struct {
+	namespace string
+	name      string
+}
+
+type extraPrebuiltCandidates struct {
+	mu         sync.Mutex
+	candidates map[prebuiltSourceKey][]string
+}
+
+var extraPrebuiltCandidatesKey = NewOnceKey("ExtraPrebuiltCandidates")
+
+func getExtraPrebuiltCandidates(config Config) *extraPrebuiltCandidates {
+	return config.Once(extraPrebuiltCandidatesKey, func() any {
+		return &extraPrebuiltCandidates{
+			candidates: make(map[prebuiltSourceKey][]string),
+		}
+	}).(*extraPrebuiltCandidates)
+}
+
+func (e *extraPrebuiltCandidates) add(sourceNs, sourceName, prebuiltRef string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	key := prebuiltSourceKey{namespace: sourceNs, name: sourceName}
+	if !slices.Contains(e.candidates[key], prebuiltRef) {
+		e.candidates[key] = append(e.candidates[key], prebuiltRef)
+	}
+}
+
+func (e *extraPrebuiltCandidates) get(sourceNs, sourceName string) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	refs := e.candidates[prebuiltSourceKey{namespace: sourceNs, name: sourceName}]
+	if len(refs) == 0 {
+		return nil
+	}
+	out := slices.Clone(refs)
+	slices.Sort(out)
+	return out
+}
+
 func RegisterPrebuiltsPreArchMutators(ctx RegisterMutatorsContext) {
 	ctx.BottomUp("prebuilt_rename", PrebuiltRenameMutator).UsesRename()
+	ctx.BottomUp("prebuilt_extra_candidates", PrebuiltExtraCandidatesMutator).MutatesGlobalState()
+}
+
+// PrebuiltExtraCandidatesMutator records prebuilts that cannot be discovered
+// from their source module via the default PrebuiltNameFromSource lookup
+// (either because they specify source_module_name or because they live in a
+// namespace not imported by the source module). Recording them keyed by
+// (sourceNamespace, sourceName) lets PrebuiltSourceDepsMutator attach forward
+// on-demand dependencies only when the source module itself is active, without
+// globally activating unrelated prebuilts during partial analysis.
+func PrebuiltExtraCandidatesMutator(ctx BottomUpMutatorContext) {
+	m := ctx.Module()
+	p := GetEmbeddedPrebuilt(m)
+	// Runs before OS/arch transitions; variant-specific enabled is checked in
+	// PrebuiltSourceDepsMutator once the source module activates the variant.
+	if p == nil || p.properties.PrebuiltRenamedToSource {
+		return
+	}
+	bmn, ok := m.(baseModuleName)
+	if !ok {
+		return
+	}
+	name := bmn.BaseModuleName()
+	if !ctx.OtherModuleExists(name) {
+		return
+	}
+	srcNs, canSee := ctx.Namespace().sourceNamespaceFor(name)
+	if srcNs == nil {
+		return
+	}
+	if ctx.ModuleName() != PrebuiltNameFromSource(name) || !canSee {
+		prebuiltRef := "//" + ctx.Namespace().Path + ":" + ctx.ModuleName()
+		getExtraPrebuiltCandidates(ctx.Config()).add(srcNs.Path, name, prebuiltRef)
+	}
 }
 
 func RegisterPrebuiltsPreDepsMutators(ctx RegisterMutatorsContext) {
@@ -480,51 +557,38 @@ func PrebuiltSourceDepsMutator(ctx BottomUpMutatorContext) {
 			name := bmn.BaseModuleName()
 			if ctx.OtherModuleExists(name) {
 				p.properties.SourceExists = true
-				if ctx.ModuleName() != PrebuiltNameFromSource(name) {
-					// Some prebuilt modules can use `source_module_name` to specify its source module,
-					// and deviate away from the typical prebuilt naming convention.
-					// For backwards compatibility, use ReverseDependency for those in full analysis, and
-					// raise an exception in partial analysis.
-					if ctx.Config().Getenv("SOONG_PARTIAL_ANALYSIS") != "" {
-						ctx.ModuleErrorf("Prebuilt module %s cannot be built in partial analysis\n", ctx.ModuleName())
-					}
-					if ctx.OtherModuleReverseDependencyVariantExists(name) {
-						ctx.AddReverseVariationDependency(nil, PrebuiltDepTag, name)
-					}
-				} else if !ctx.Namespace().sourceCanSeeModule(name) {
-					// The source module lives in a namespace that does not import the namespace
-					// of this prebuilt, so the forward dependency from the source cannot resolve
-					// the prebuilt by name. Fall back to a reverse dependency from the prebuilt.
-					if ctx.Config().Getenv("SOONG_PARTIAL_ANALYSIS") != "" {
-						ctx.ModuleErrorf("Prebuilt module %s cannot be built in partial analysis\n", ctx.ModuleName())
-					}
-					if ctx.OtherModuleReverseDependencyVariantExists(name) {
-						ctx.AddReverseVariationDependency(nil, PrebuiltDepTag, name)
-					}
-				}
 			}
 		}
 		return
 	}
-	// Create a forward dependency from a source to a prebuilt using naming convention.
+	// Create forward dependencies from a source to its matching prebuilt(s):
+	// both the standard PrebuiltNameFromSource(name) in visible namespaces and
+	// any source_module_name / cross-namespace candidates recorded during
+	// PrePartialMutators.
+	prebuiltDepPredicate := func(from, to blueprint.Module) bool {
+		fromAm := from.(Module)
+		fromAmNamespace := ctx.OtherModuleNamespace(fromAm).Path
+		toAm := to.(Module)
+		toAmPrebuilt := GetEmbeddedPrebuilt(toAm)
+		toAmNamespace := ctx.OtherModuleNamespace(toAm).Path
+		sourceInNonRootPrebuiltInRoot := fromAmNamespace != "." && toAmNamespace == "."
+		return toAmPrebuilt != nil &&
+			toAm.Enabled(ctx) &&
+			// Check that image variants match, probably required due to b/424439549
+			fromAm.ImageVariation().Variation == toAm.ImageVariation().Variation &&
+			// For backwards compatibility, source modules in non-root namespace
+			// cannot depend on prebuilt modules in root namespace.
+			// (non-root namespaces implicitly import root namespace).
+			!sourceInNonRootPrebuiltInRoot
+	}
 	possiblePrebuiltModule := PrebuiltNameFromSource(ctx.ModuleName())
 	if ctx.OtherModuleDependencyExactVariantExists(nil, possiblePrebuiltModule) {
-		ctx.AddExactDependencyIf(ctx.Module(), PrebuiltDepTag, func(from, to blueprint.Module) bool {
-			fromAm := from.(Module)
-			fromAmNamespace := ctx.OtherModuleNamespace(fromAm).Path
-			toAm := to.(Module)
-			toAmPrebuilt := GetEmbeddedPrebuilt(toAm)
-			toAmNamespace := ctx.OtherModuleNamespace(toAm).Path
-			sourceInNonRootPrebuiltInRoot := fromAmNamespace != "." && toAmNamespace == "."
-			return toAmPrebuilt != nil &&
-				toAm.Enabled(ctx) &&
-				// Check that image variants match, probably required due to b/424439549
-				fromAm.ImageVariation().Variation == toAm.ImageVariation().Variation &&
-				// For backwards compatibility, source modules in non-root namespace
-				// cannot depend on prebuilt modules in root namespace.
-				// (non-root namespaces implicitly import root namespace).
-				!sourceInNonRootPrebuiltInRoot
-		}, possiblePrebuiltModule)
+		ctx.AddExactDependencyIf(ctx.Module(), PrebuiltDepTag, prebuiltDepPredicate, possiblePrebuiltModule)
+	}
+	for _, extraRef := range getExtraPrebuiltCandidates(ctx.Config()).get(ctx.Namespace().Path, ctx.ModuleName()) {
+		if ctx.OtherModuleDependencyExactVariantExists(nil, extraRef) {
+			ctx.AddExactDependencyIf(ctx.Module(), PrebuiltDepTag, prebuiltDepPredicate, extraRef)
+		}
 	}
 }
 

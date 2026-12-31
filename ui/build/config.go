@@ -163,7 +163,7 @@ type configImpl struct {
 	incrementalBuildActionsExplicitlySet bool
 	incrementalProviderTest              bool
 	partialAnalysisTargets               string
-	partialAnalysisTargetsFromFile       string
+	autoPartialAnalysis                  bool
 	cipdAuthConfig                       CipdAuthConfigType
 
 	// From the product config
@@ -422,6 +422,17 @@ func newConfig(ctx Context, isDumpVar bool, args ...string) Config {
 		ret.incrementalBuildActionsExplicitlySet = true
 	}
 
+	// Make sure OUT_DIR is set appropriately
+	if outDir, ok := ret.environ.Get("OUT_DIR"); ok {
+		ret.environ.Set("OUT_DIR", filepath.Clean(outDir))
+	} else {
+		outDir := "out"
+		if baseDir, ok := ret.environ.Get("OUT_DIR_COMMON_BASE"); ok {
+			outDir = filepath.Join(baseDir, filepath.Base(wd))
+		}
+		ret.environ.Set("OUT_DIR", outDir)
+	}
+
 	if !isDumpVar {
 		fullRequested := ret.environ.IsEnvTrue("SOONG_FULL_ANALYSIS") ||
 			ret.checkbuild || ret.jsonModuleGraph || ret.soongDocs
@@ -429,19 +440,7 @@ func newConfig(ctx Context, isDumpVar bool, args ...string) Config {
 			ret.partialAnalysisTargets = value
 		} else if !fullRequested && (ret.environ.IsEnvTrue("SOONG_ATTEMPT_PARTIAL_ANALYSIS") || ret.environ.IsEnvTrue("SOONG_AUTO_PARTIAL_ANALYSIS")) {
 			if requestedTargets, ok := resolveAutoPartialAnalysisTargets(ret.arguments); ok && len(requestedTargets) > 0 {
-				ret.partialAnalysisTargetsFromFile = ret.PartialAnalysisRequestedModulesFromFile()
-			}
-		}
-		if ret.partialAnalysisTargets == "" && ret.partialAnalysisTargetsFromFile == "" {
-			// Clean the args file
-			for _, filePath := range []string{
-				ret.PartialAnalysisRequestedModulesFromFile(),
-				ret.PartialAnalysisAvailableModulesFromFile(),
-				ret.PartialAnalysisTimestamp(),
-			} {
-				if err := os.Remove(filePath); err != nil && !os.IsNotExist(err) {
-					ctx.Fatalf("Failed to remove file %s: %v", filePath, err)
-				}
+				ret.autoPartialAnalysis = true
 			}
 		}
 	}
@@ -460,17 +459,6 @@ func newConfig(ctx Context, isDumpVar bool, args ...string) Config {
 		// soong_build generates ninja hint depending on ninja log existence.
 		// Set it "depend" to avoid soong re-run due to env variable change.
 		ret.environ.Set("SOONG_GENERATES_NINJA_HINT", "depend")
-	}
-
-	// Make sure OUT_DIR is set appropriately
-	if outDir, ok := ret.environ.Get("OUT_DIR"); ok {
-		ret.environ.Set("OUT_DIR", filepath.Clean(outDir))
-	} else {
-		outDir := "out"
-		if baseDir, ok := ret.environ.Get("OUT_DIR_COMMON_BASE"); ok {
-			outDir = filepath.Join(baseDir, filepath.Base(wd))
-		}
-		ret.environ.Set("OUT_DIR", outDir)
 	}
 
 	// loadEnvConfig needs to know what the OUT_DIR is, so it should
@@ -2453,7 +2441,7 @@ func (c *configImpl) ProductSoongNamespaces() []string {
 }
 
 func (c *configImpl) IsPartialAnalysisEnabled() bool {
-	return len(c.partialAnalysisTargets) > 0 || c.partialAnalysisTargetsFromFile != ""
+	return len(c.partialAnalysisTargets) > 0 || c.autoPartialAnalysis
 }
 
 func (c *configImpl) BuildDateTime() string {
@@ -2701,17 +2689,40 @@ func (c *configImpl) TestMappingFiles() []string {
 	return c.testMappingFiles
 }
 
+// Resolve the request path after product configuration has supplied any
+// missing defaults or changed the target product or build variant.
+func (c *configImpl) partialAnalysisRequestFile() string {
+	if c.autoPartialAnalysis {
+		return c.PartialAnalysisRequestedModulesFromFile()
+	}
+	return ""
+}
+
+// partialAnalysisDir isolates partial-analysis state files per product and build
+// variant so switching products or variants never clobbers or reuses stale
+// available-module lists from another product.
+func (c *configImpl) partialAnalysisDir() string {
+	if product, err := c.TargetProductOrErr(); err == nil && product != "" {
+		variant, _ := c.environ.Get("TARGET_BUILD_VARIANT")
+		if variant == "" {
+			variant = "default"
+		}
+		return filepath.Join(c.OutDir(), "soong", "partial_analysis", product+"-"+variant)
+	}
+	return c.OutDir()
+}
+
 // Modules requested by the user via `m` (modulo internal args like --no-skip-soong-tests)
 func (c *configImpl) PartialAnalysisRequestedModulesFromFile() string {
-	return filepath.Join(c.OutDir(), "partial_analysis_requested_modules.txt")
+	return filepath.Join(c.partialAnalysisDir(), "partial_analysis_requested_modules.txt")
 }
 
 func (c *configImpl) PartialAnalysisAvailableModulesFromFile() string {
-	return filepath.Join(c.OutDir(), "partial_analysis_available_modules.txt")
+	return filepath.Join(c.partialAnalysisDir(), "partial_analysis_available_modules.txt")
 }
 
 func (c *configImpl) PartialAnalysisTimestamp() string {
-	return filepath.Join(c.OutDir(), "partial_analysis_timestamp.txt")
+	return filepath.Join(c.partialAnalysisDir(), "partial_analysis_timestamp.txt")
 }
 
 func (c *configImpl) PartialAnalysisRequestedModulesFromArgs() []string {
