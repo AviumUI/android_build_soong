@@ -495,13 +495,17 @@ func PrebuiltExtraCandidatesMutator(ctx BottomUpMutatorContext) {
 	if !ctx.OtherModuleExists(name) {
 		return
 	}
-	srcNs, canSee := ctx.Namespace().sourceNamespaceFor(name)
+	srcNs, localName, canSee := ctx.Namespace().sourceNamespaceFor(name)
 	if srcNs == nil {
 		return
 	}
+	// An explicit decorated goal also needs its source to run selection.
+	if slices.Contains(ctx.GetPartialAnalysisTargets(), ctx.ModuleName()) {
+		ctx.AppendMandatoryAnalysisTargets([]string{localName})
+	}
 	if ctx.ModuleName() != PrebuiltNameFromSource(name) || !canSee {
 		prebuiltRef := "//" + ctx.Namespace().Path + ":" + ctx.ModuleName()
-		getExtraPrebuiltCandidates(ctx.Config()).add(srcNs.Path, name, prebuiltRef)
+		getExtraPrebuiltCandidates(ctx.Config()).add(srcNs.Path, localName, prebuiltRef)
 	}
 }
 
@@ -565,29 +569,25 @@ func PrebuiltSourceDepsMutator(ctx BottomUpMutatorContext) {
 	// both the standard PrebuiltNameFromSource(name) in visible namespaces and
 	// any source_module_name / cross-namespace candidates recorded during
 	// PrePartialMutators.
-	prebuiltDepPredicate := func(from, to blueprint.Module) bool {
-		fromAm := from.(Module)
-		fromAmNamespace := ctx.OtherModuleNamespace(fromAm).Path
-		toAm := to.(Module)
-		toAmPrebuilt := GetEmbeddedPrebuilt(toAm)
-		toAmNamespace := ctx.OtherModuleNamespace(toAm).Path
-		sourceInNonRootPrebuiltInRoot := fromAmNamespace != "." && toAmNamespace == "."
-		return toAmPrebuilt != nil &&
-			toAm.Enabled(ctx) &&
-			// Check that image variants match, probably required due to b/424439549
-			fromAm.ImageVariation().Variation == toAm.ImageVariation().Variation &&
-			// For backwards compatibility, source modules in non-root namespace
-			// cannot depend on prebuilt modules in root namespace.
-			// (non-root namespaces implicitly import root namespace).
-			!sourceInNonRootPrebuiltInRoot
+	matchesVariant := func(from, to blueprint.Module) bool {
+		src, candidate := from.(Module), to.(Module)
+		return GetEmbeddedPrebuilt(candidate) != nil && candidate.Enabled(ctx) &&
+			src.ImageVariation().Variation == candidate.ImageVariation().Variation
 	}
 	possiblePrebuiltModule := PrebuiltNameFromSource(ctx.ModuleName())
 	if ctx.OtherModuleDependencyExactVariantExists(nil, possiblePrebuiltModule) {
-		ctx.AddExactDependencyIf(ctx.Module(), PrebuiltDepTag, prebuiltDepPredicate, possiblePrebuiltModule)
+		ctx.AddExactDependencyIf(ctx.Module(), PrebuiltDepTag, func(from, to blueprint.Module) bool {
+			// Only apply the legacy root restriction to conventional implicit matches.
+			if ctx.OtherModuleNamespace(from.(Module)).Path != "." && ctx.OtherModuleNamespace(to.(Module)).Path == "." {
+				return false
+			}
+			// Explicit source aliases are resolved by the source-scoped index below.
+			return to.BaseModuleName() == ctx.ModuleName() && matchesVariant(from, to)
+		}, possiblePrebuiltModule)
 	}
-	for _, extraRef := range getExtraPrebuiltCandidates(ctx.Config()).get(ctx.Namespace().Path, ctx.ModuleName()) {
-		if ctx.OtherModuleDependencyExactVariantExists(nil, extraRef) {
-			ctx.AddExactDependencyIf(ctx.Module(), PrebuiltDepTag, prebuiltDepPredicate, extraRef)
+	for _, ref := range getExtraPrebuiltCandidates(ctx.Config()).get(ctx.Namespace().Path, ctx.ModuleName()) {
+		if ctx.OtherModuleDependencyExactVariantExists(nil, ref) {
+			ctx.AddExactDependencyIf(ctx.Module(), PrebuiltDepTag, matchesVariant, ref)
 		}
 	}
 }

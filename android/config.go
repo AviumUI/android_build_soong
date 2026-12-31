@@ -1218,6 +1218,9 @@ func (c *config) KatiEnabled() bool {
 	return c.katiEnabled
 }
 
+// Make consumers can require secondary variants with no Soong dependency.
+func (c *config) SplitAllVariantsOnFallback() bool { return c.KatiEnabled() }
+
 func (c *config) PartialAnalysisRequested() bool {
 	return c.partialAnalysisRequested
 }

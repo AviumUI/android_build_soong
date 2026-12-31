@@ -30,6 +30,7 @@ import (
 )
 
 func registerFsgenPrePartialMutators(ctx android.RegisterMutatorsContext) {
+	ctx.BottomUp("fs_collect_required", collectPartialRequirements).MutatesGlobalState()
 	ctx.BottomUp("fs_prepartial", fsPrePartialMutator).MutatesGlobalState()
 }
 
@@ -139,7 +140,9 @@ func (m *moduleToInstallationProps) SortedKeys() []string {
 // dependencies
 type FsGenState struct {
 	// List of modules in `PRODUCT_PACKAGES` and `PRODUCT_PACKAGES_DEBUG`
-	depCandidatesMap map[string]bool
+	depCandidatesMap    map[string]bool
+	partialRequirements map[string][]string
+	partialApex         partialApexGroups
 	// Map of names of partition to the information of modules to be added as deps
 	fsDeps map[string]*multilibDeps
 	// Information about the main soong-generated partitions
@@ -218,6 +221,39 @@ func productInstalledModules(ctx DeviceConfigContext, makefile string) []string 
 	}
 
 	return allInstalledModules
+}
+
+// PRODUCT_PACKAGES bitness selectors refer to variants of a module, not
+// distinct Blueprint names. Keep the original selector for image packaging.
+func partialPackageName(name string) string {
+	if base, ok := strings.CutSuffix(name, ":32"); ok {
+		return base
+	}
+	return strings.TrimSuffix(name, ":64")
+}
+
+func partialPackageNames(names []string) []string {
+	ret := make([]string, 0, len(names))
+	for _, name := range names {
+		base := partialPackageName(name)
+		if strings.HasPrefix(base, "//") {
+			if _, local, ok := strings.Cut(base, ":"); ok {
+				base = local
+			}
+		}
+		ret = append(ret, base)
+	}
+	return ret
+}
+
+func matchesProductPackage(names map[string]bool, moduleName string, arch android.ArchType) bool {
+	if names[moduleName] {
+		return true
+	}
+	if arch.Multilib == "lib32" || arch.Multilib == "lib64" {
+		return names[moduleName+":"+arch.Bitness()]
+	}
+	return false
 }
 
 func createFsGenState(ctx android.LoadHookContext, generatedPrebuiltEtcModuleNames []string, avbpubkeyGenerated bool) *FsGenState {
@@ -502,7 +538,7 @@ func collectDepsMutator(mctx android.BottomUpMutatorContext) {
 		}
 	}
 
-	if _, ok := fsGenState.depCandidatesMap[moduleName]; ok {
+	if matchesProductPackage(fsGenState.depCandidatesMap, moduleName, mctx.Target().Arch.ArchType) {
 		installPartition := m.PartitionTag(mctx.DeviceConfig())
 		systemPartitionFalsePositive := installPartition == "system" && android.InList(m.ImageVariation().Variation, []string{
 			// cc/image.go marks some ramdisk and recovery modules as platform.
@@ -818,7 +854,7 @@ func removeOverriddenDeps(mctx android.BottomUpMutatorContext) {
 		// dependency) and whether if the module is installed as a top level module.
 		moduleToRequiredRdepsMap := map[string][]string{}
 		for _, productPackagesEntry := range productInstalledModules(mctx, "all") {
-			if moduleName, _, ok := fsGenState.moduleToInstallationProps.GetFromModuleName(productPackagesEntry); ok {
+			if moduleName, _, ok := fsGenState.moduleToInstallationProps.GetFromModuleName(partialPackageName(productPackagesEntry)); ok {
 				moduleToRequiredRdepsMap[moduleName] = append(moduleToRequiredRdepsMap[moduleName], "PRODUCT_PACKAGES")
 			}
 		}
@@ -1141,6 +1177,15 @@ func generateDepStruct(deps map[string]*depCandidateProps, highPriorityDeps []st
 // that may not be directly reachable from Soong's android_device graph when
 // running partial analysis with Kati enabled. Absent modules are ignored safely.
 var katiDroidMandatoryTargets = []string{
+	// Make installs these files without PRODUCT_PACKAGES entries. The
+	// compliance singleton needs their prebuilt_etc packaging specs.
+	"preloaded-classes",
+	"public.libraries.android.txt",
+	// bootable/deprecated-ota/updater/Android.mk links these device variants
+	// through Make, including indirect archive and static runtime inputs.
+	"libupdater_device", "libupdater_core", "libapplypatch", "libedify",
+	"libsquashfs_utils", "libz_stable", "libbz_cc", "libbz", "libtune2fs",
+	"libstatic_rustlibs_for_make", "libclang_rt.ubsan_minimal",
 	"otatools-package",
 	// Kernel / DTB / DTBO tools
 	"dtc",
@@ -1265,50 +1310,131 @@ var katiDroidMandatoryTargets = []string{
 	"signal_dumper",
 }
 
-func fsPrePartialMutator(ctx android.BottomUpMutatorContext) {
-	userRequestedPartialAnalysisTargets := ctx.GetPartialAnalysisTargets()
-	if len(userRequestedPartialAnalysisTargets) == 0 {
+// Collect installation edges before pruning. An on-demand module may
+// contribute a build action later, after the image dependency pass has run.
+func collectPartialRequirements(ctx android.BottomUpMutatorContext) {
+	if !android.InList("droid", ctx.GetPartialAnalysisTargets()) {
 		return
 	}
-	fsGenState := ctx.Config().Get(fsGenStateOnceKey).(*FsGenState)
-	isDroidRequestedByUser := android.InList("droid", userRequestedPartialAnalysisTargets) // via sentinel
-
-	if ctx.ModuleName() == "droid" && isDroidRequestedByUser {
-		ctx.AppendMandatoryAnalysisTargets(slices.Collect(maps.Keys(fsGenState.depCandidatesMap)))
-		ctx.AppendMandatoryAnalysisTargets(ctx.Config().ProductVariables().ProductHostPackages)
-		if ctx.Config().KatiEnabled() {
-			ctx.AppendMandatoryAnalysisTargets(katiDroidMandatoryTargets)
-			ctx.AppendMandatoryAnalysisTargets([]string{
-				"llndk.libraries.txt",
-				"xmlnotice",
-				"textnotice",
-				"compliance_checkshare",
-			})
-			for _, deps := range fsGenState.fsDeps {
-				ctx.AppendMandatoryAnalysisTargets(slices.Collect(maps.Keys(*deps)))
-			}
+	// Exported host tools contribute to blueprint_tools through ctx.Phony.
+	if ctx.ModuleType() == "blueprint_go_binary" && ctx.Module().ExportedToMake() {
+		ctx.AppendMandatoryAnalysisTargets([]string{ctx.ModuleName()})
+	}
+	deps := android.PartialRequiredNames(ctx)
+	if cm, ok := ctx.Module().(*cc.Module); ok {
+		deps = append(deps, cm.Properties.Target.Platform.Required...)
+		deps = append(deps, cm.Properties.Target.Recovery.Required...)
+		deps = append(deps, cm.Properties.Target.Ota_recovery_ramdisk.Required...)
+	}
+	if override, ok := ctx.Module().(android.OverrideModule); ok {
+		deps = append(deps, override.GetOverriddenModuleName())
+	}
+	if app, ok := ctx.Module().(interface{ PartialCharacteristicsRro() string }); ok {
+		if rro := app.PartialCharacteristicsRro(); rro != "" {
+			deps = append(deps, rro)
 		}
 	}
-
-	_, inDepCandidates := fsGenState.depCandidatesMap[ctx.ModuleName()]
-	inHostPackages := isDroidRequestedByUser && android.InList(ctx.ModuleName(), ctx.Config().ProductVariables().ProductHostPackages)
-	if (inDepCandidates || inHostPackages) && isDroidRequestedByUser {
-		if inDepCandidates {
-			// For override modules, mark the base module as mandatory.
-			// This is necesasry since fsgen uses the partition-tag of the base module
-			// to add the override module to the deps of the appropriate filesystem module (system, vendor, product, ...)
-			if override, ok := ctx.Module().(android.OverrideModule); ok {
-				base := override.GetOverriddenModuleName()
-				if strings.HasPrefix(base, "//") {
-					base = strings.Split(base, ":")[1]
-				}
-				ctx.AppendMandatoryAnalysisTargets([]string{base})
-			}
-		}
-		// Mark the required modules as mandatory.
-		// This is necessary so that required modules of `phony` or host modules do not get skipped.
-		ctx.AppendMandatoryAnalysisTargets(ctx.Module().RequiredModuleNames(ctx))
-		ctx.AppendMandatoryAnalysisTargets(ctx.Module().HostRequiredModuleNames())
-		ctx.AppendMandatoryAnalysisTargets(ctx.Module().TargetRequiredModuleNames())
+	var rroBase string
+	if rro, ok := ctx.Module().(interface{ PartialRroBase() string }); ok {
+		rroBase = rro.PartialRroBase()
 	}
+	var fragments []string
+	var apexBase string
+	if ctx.Config().KatiEnabled() {
+		if bundle, ok := ctx.Module().(partialApexProvider); ok {
+			fragments = partialPackageNames(bundle.PartialSystemServerFragments(ctx))
+		}
+		if override, ok := ctx.Module().(android.OverrideModule); ok && ctx.ModuleType() == "override_apex" {
+			apexBase = partialPackageNames([]string{override.GetOverriddenModuleName()})[0]
+		}
+	}
+	if len(deps) == 0 && len(fragments) == 0 && apexBase == "" && rroBase == "" {
+		return
+	}
+	state := ctx.Config().Get(fsGenStateOnceKey).(*FsGenState)
+	name, base := ctx.ModuleName(), ctx.Module().BaseModuleName()
+	deps = partialPackageNames(deps)
+	state.fsDepsMutex.Lock()
+	defer state.fsDepsMutex.Unlock()
+	if len(fragments) != 0 || apexBase != "" {
+		state.partialApex.add(name, apexBase, fragments)
+	}
+	if state.partialRequirements == nil {
+		state.partialRequirements = make(map[string][]string)
+	}
+	if rroBase != "" {
+		state.partialRequirements[rroBase] = append(state.partialRequirements[rroBase], name)
+	}
+	if len(deps) != 0 {
+		state.partialRequirements[name] = append(state.partialRequirements[name], deps...)
+		if base != name {
+			state.partialRequirements[base] = append(state.partialRequirements[base], deps...)
+		}
+	}
+}
+
+func fsPrePartialMutator(ctx android.BottomUpMutatorContext) {
+	if ctx.ModuleName() != "droid" || !android.InList("droid", ctx.GetPartialAnalysisTargets()) {
+		return
+	}
+	state := ctx.Config().Get(fsGenStateOnceKey).(*FsGenState)
+	roots := partialPackageNames(slices.Collect(maps.Keys(state.depCandidatesMap)))
+	roots = append(roots, partialPackageNames(ctx.Config().ProductVariables().ProductHostPackages)...)
+	roots = append(roots, "droidcore", "selinux_policy", "all_release_configs")
+	if ctx.Config().KatiEnabled() {
+		roots = append(roots, katiDroidMandatoryTargets...)
+		roots = append(roots, "llndk.libraries.txt", "xmlnotice", "textnotice", "compliance_checkshare")
+		for _, deps := range state.fsDeps {
+			roots = append(roots, slices.Collect(maps.Keys(*deps))...)
+		}
+	}
+	seen := make(map[string]bool, len(roots))
+	for i := 0; i < len(roots); i++ {
+		name := roots[i]
+		if seen[name] || name == "" {
+			continue
+		}
+		seen[name] = true
+		roots = append(roots, state.partialRequirements[name]...)
+		roots = append(roots, state.partialApex.related(name)...)
+	}
+	ctx.AppendMandatoryAnalysisTargets(android.SortedKeys(seen))
+}
+
+// In Make, multiple APEX variants can contribute symbol dependencies
+// to a shared system-server dexpreopt path. Keep the contributors for
+// selected fragments in the analysis graph only.
+type partialApexGroups struct {
+	fragments map[string][]string
+	providers map[string][]string
+	overrides map[string][]string
+}
+
+func (g *partialApexGroups) add(name, base string, fragments []string) {
+	if g.fragments == nil {
+		g.fragments = make(map[string][]string)
+		g.providers = make(map[string][]string)
+		g.overrides = make(map[string][]string)
+	}
+	if base != "" {
+		g.overrides[base] = append(g.overrides[base], name)
+	}
+	for _, f := range fragments {
+		g.fragments[name] = append(g.fragments[name], f)
+		g.providers[f] = append(g.providers[f], name)
+	}
+}
+func (g *partialApexGroups) related(name string) []string {
+	var out []string
+	for _, f := range g.fragments[name] {
+		out = append(out, g.providers[f]...)
+	}
+	if len(g.fragments[name]) != 0 {
+		out = append(out, g.overrides[name]...)
+	}
+	return out
+}
+
+type partialApexProvider interface {
+	PartialSystemServerFragments(android.BottomUpMutatorContext) []string
 }

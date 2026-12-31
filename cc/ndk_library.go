@@ -211,7 +211,12 @@ func getNDKKnownLibs(config android.Config) *[]string {
 }
 
 func ndkLibsMutator(ctx android.BottomUpMutatorContext) {
-	if ctx.ModuleType() == "ndk_headers" {
+	// The sysroot timestamp gathers outputs from providers, including stubs
+	// and generated headers that are not directly used by another module.
+	switch ctx.ModuleType() {
+	case "ndk_library":
+		ctx.AppendMandatoryAnalysisTargets([]string{ctx.ModuleName()})
+	case "ndk_headers", "preprocessed_ndk_headers":
 		ctx.AppendMandatoryAnalysisTargets([]string{ctx.ModuleName()})
 		return
 	}

@@ -126,10 +126,10 @@ func (s *artifactPathRequirementsVerifierSingleton) GenerateBuildActions(ctx and
 		ctx.Errorf("PRODUCT_ENFORCE_ARTIFACT_PATH_REQUIREMENTS must be one of [true, false, relaxed, strict], found: %s", enforcement)
 	}
 
-	allInstalledModules := productInstalledModules(ctx, "all")
+	allInstalledModules := artifactPackages(ctx, "all")
 	allInstalledFiles := make(map[string]bool)
 	allOffendingFiles := make(map[string]bool)
-	installedModulesOfMakefile := make(map[string][]string)
+	installedModulesOfMakefile := make(map[string]map[string]bool)
 	installedFilesOfMakefile := make(map[string]map[string]bool)
 	internalOffendingFiles := make(map[string][]string)
 	externalOffendingFiles := make(map[string][]string)
@@ -138,7 +138,7 @@ func (s *artifactPathRequirementsVerifierSingleton) GenerateBuildActions(ctx and
 	internalUnusedAllowedList := make(map[string][]string)
 	externalUnusedAllowedList := make(map[string][]string)
 	for _, makefile := range partitionVars.ArtifactPathRequirementProducts {
-		installedModulesOfMakefile[makefile] = productInstalledModules(ctx, makefile)
+		installedModulesOfMakefile[makefile] = artifactPackages(ctx, makefile)
 		installedFilesOfMakefile[makefile] = make(map[string]bool)
 	}
 
@@ -153,7 +153,7 @@ func (s *artifactPathRequirementsVerifierSingleton) GenerateBuildActions(ctx and
 		// m.Name() returns soong-modified names, for example, prebuilt modules have 'prebuilt_'
 		// prefix. Use BaseModuleName for the names in PRODUCT_PACKAGES.
 		name := info.BaseModuleName
-		if !android.InList(name, allInstalledModules) {
+		if !matchesProductPackage(allInstalledModules, name, info.Target.Arch.ArchType) {
 			return
 		}
 
@@ -165,7 +165,7 @@ func (s *artifactPathRequirementsVerifierSingleton) GenerateBuildActions(ctx and
 				installedFile := filepath.Join(ps.Partition(), ps.RelPathInPackage())
 				allInstalledFiles[installedFile] = true
 				for _, makefile := range partitionVars.ArtifactPathRequirementProducts {
-					if android.InList(name, installedModulesOfMakefile[makefile]) {
+					if matchesProductPackage(installedModulesOfMakefile[makefile], name, info.Target.Arch.ArchType) {
 						installedFilesOfMakefile[makefile][installedFile] = true
 					}
 				}
@@ -264,4 +264,12 @@ func (s *artifactPathRequirementsVerifierSingleton) GenerateBuildActions(ctx and
 		output := android.PathForArbitraryOutput(ctx, "target", "product", ctx.Config().DeviceName(), "offending_artifacts.txt")
 		android.WriteFileRule(ctx, output, strings.Join(android.SortedKeys(allOffendingFiles), "\n"))
 	}
+}
+
+func artifactPackages(ctx DeviceConfigContext, makefile string) map[string]bool {
+	names := map[string]bool{}
+	for _, name := range productInstalledModules(ctx, makefile) {
+		names[name] = true
+	}
+	return names
 }
