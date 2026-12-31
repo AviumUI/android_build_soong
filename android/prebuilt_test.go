@@ -15,6 +15,7 @@
 package android
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -602,4 +603,82 @@ func TestPrebuiltErrorCannotListBothSourceAndPrebuiltInContributions(t *testing.
 			name: "all_apex_contributions",
 		}
 		`, selectMainlineModuleContritbutions)
+}
+
+func TestPrebuiltCrossNamespaceAndSelectPartialAnalysis(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		partial  string
+		extra    string
+		crossNs  bool
+		explicit bool
+	}{
+		{"cross-ns partial", "droid", "", true, false},
+		{"cross-ns explicit", "droid", "", true, true},
+		{"same-ns select arch", "droid", `enabled: select(arch(), {"arm64": true, default: true}),`, false, false},
+		{"same-ns select os", "droid", `enabled: select(os(), {"android": true, default: true}),`, false, false},
+		{"cross-ns target android enabled", "droid", `enabled: false, target: {android: {enabled: true}},`, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bp := `
+				source { name: "bar" }
+				source { name: "droid", deps: [":bar"] }
+			`
+			prebuiltBp := `
+				prebuilt {
+					name: "bar",
+					prefer: true,
+					srcs: ["prebuilt_file"],
+					` + tc.extra + `
+				}
+			`
+			fs := MockFS{"source_file": nil, "prebuilt_file": nil, "ns/prebuilt_file": nil}
+			if tc.crossNs {
+				fs["ns/Android.bp"] = []byte(`soong_namespace { imports: ["srcns"] } ` + prebuiltBp)
+				fs["srcns/Android.bp"] = []byte(`soong_namespace {} ` + bp)
+				fs["srcns/source_file"] = nil
+				bp = ""
+			} else {
+				bp += prebuiltBp
+			}
+			env := map[string]string{}
+			if tc.explicit {
+				env["SOONG_PARTIAL_ANALYSIS"] = tc.partial
+			}
+			result := GroupFixturePreparers(
+				PrepareForTestWithNamespace,
+				PrepareForTestWithDefaults,
+				PrepareForTestWithArchMutator,
+				FixtureModifyProductVariables(func(v FixtureProductVariables) {
+					v.NamespacesToExport = []string{"srcns", "ns"}
+				}),
+				PrepareForTestWithPrebuilts,
+				PrepareForTestWithOverrides,
+				PrepareForTestWithFilegroup,
+				fs.AddToFixture(),
+				FixtureRegisterWithContext(registerTestPrebuiltModules),
+				FixtureMergeEnv(env),
+				FixtureModifyContext(func(ctx *TestContext) {
+					ctx.SetPartialAnalysisTargets(tc.partial)
+				}),
+			).RunTestWithBp(t, bp)
+
+			checked := 0
+			for _, v := range result.ModuleVariantsForTests("droid") {
+				m := result.ModuleForTests(t, "droid", v).Module().(*sourceModule)
+				if m.Target().Os != Android {
+					continue
+				}
+				checked++
+				if len(m.deps) != 1 || !strings.HasSuffix(m.deps[0].String(), "prebuilt_file") {
+					t.Errorf("variant %s: wanted preferred prebuilt, got %v", v, m.deps)
+				}
+			}
+			if checked == 0 {
+				t.Fatal("no android variant checked")
+			}
+		})
+	}
 }

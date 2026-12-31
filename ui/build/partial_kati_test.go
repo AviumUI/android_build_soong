@@ -97,3 +97,71 @@ func TestNinjaBuildDir(t *testing.T) {
 		t.Fatalf("NinjaBuildDir() without product = %q, want %q", got, "out")
 	}
 }
+
+func TestPartialAnalysisPaths(t *testing.T) {
+	env := Environment{environ: []string{
+		"OUT_DIR=out",
+		"TARGET_PRODUCT=lineage_mondrian",
+		"TARGET_BUILD_VARIANT=userdebug",
+	}}
+	cfg := Config{&configImpl{environ: &env}}
+	wantDir := filepath.Join("out", "soong", "partial_analysis", "lineage_mondrian-userdebug")
+	if got := cfg.PartialAnalysisRequestedModulesFromFile(); got != filepath.Join(wantDir, "partial_analysis_requested_modules.txt") {
+		t.Fatalf("PartialAnalysisRequestedModulesFromFile() = %q, want under %q", got, wantDir)
+	}
+	if got := cfg.PartialAnalysisAvailableModulesFromFile(); got != filepath.Join(wantDir, "partial_analysis_available_modules.txt") {
+		t.Fatalf("PartialAnalysisAvailableModulesFromFile() = %q, want under %q", got, wantDir)
+	}
+	if got := cfg.PartialAnalysisTimestamp(); got != filepath.Join(wantDir, "partial_analysis_timestamp.txt") {
+		t.Fatalf("PartialAnalysisTimestamp() = %q, want under %q", got, wantDir)
+	}
+
+	emptyEnv := Environment{environ: []string{"OUT_DIR=out"}}
+	noProdCfg := Config{&configImpl{environ: &emptyEnv}}
+	if got := noProdCfg.PartialAnalysisTimestamp(); got != filepath.Join("out", "partial_analysis_timestamp.txt") {
+		t.Fatalf("PartialAnalysisTimestamp() without product = %q, want %q", got, filepath.Join("out", "partial_analysis_timestamp.txt"))
+	}
+}
+
+func TestPartialAnalysisLateProductConfig(t *testing.T) {
+	cases := []struct {
+		name         string
+		initProd     string
+		initVariant  string
+		finalProd    string
+		finalVariant string
+	}{
+		{"late variant default", "prod", "", "prod", "eng"},
+		{"late product and variant", "", "", "aosp_arm64", "eng"},
+		{"changed product", "prod_a", "user", "prod_b", "user"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := Environment{environ: []string{"OUT_DIR=out"}}
+			if tc.initProd != "" {
+				env.Set("TARGET_PRODUCT", tc.initProd)
+			}
+			if tc.initVariant != "" {
+				env.Set("TARGET_BUILD_VARIANT", tc.initVariant)
+			}
+			cfg := Config{&configImpl{
+				environ:             &env,
+				autoPartialAnalysis: true,
+			}}
+			// Simulate runMakeProductConfig filling in / updating product and variant.
+			cfg.Environment().Set("TARGET_PRODUCT", tc.finalProd)
+			cfg.Environment().Set("TARGET_BUILD_VARIANT", tc.finalVariant)
+
+			wantDir := filepath.Join("out", "soong", "partial_analysis", tc.finalProd+"-"+tc.finalVariant)
+			if got := filepath.Dir(cfg.partialAnalysisRequestFile()); got != wantDir {
+				t.Fatalf("partialAnalysisRequestFile dir = %q, want %q", got, wantDir)
+			}
+			if got := filepath.Dir(cfg.PartialAnalysisAvailableModulesFromFile()); got != wantDir {
+				t.Fatalf("PartialAnalysisAvailableModulesFromFile dir = %q, want %q", got, wantDir)
+			}
+			if got := filepath.Dir(cfg.PartialAnalysisTimestamp()); got != wantDir {
+				t.Fatalf("PartialAnalysisTimestamp dir = %q, want %q", got, wantDir)
+			}
+		})
+	}
+}

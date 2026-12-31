@@ -426,6 +426,35 @@ func GetEmbeddedPrebuilt(module Module) *Prebuilt {
 
 func RegisterPrebuiltsPreArchMutators(ctx RegisterMutatorsContext) {
 	ctx.BottomUp("prebuilt_rename", PrebuiltRenameMutator).UsesRename()
+	ctx.BottomUp("prebuilt_partial_analysis", PrebuiltPartialAnalysisMutator)
+}
+
+// PrebuiltPartialAnalysisMutator keeps prebuilts that rely on reverse dependencies
+// (those using source_module_name or living in a namespace not imported by their
+// source module) active across the partial-analysis boundary so PrebuiltSourceDepsMutator
+// still attaches PrebuiltDepTag and honors prefer: true.
+func PrebuiltPartialAnalysisMutator(ctx BottomUpMutatorContext) {
+	if len(ctx.GetPartialAnalysisTargets()) == 0 {
+		return
+	}
+	m := ctx.Module()
+	p := GetEmbeddedPrebuilt(m)
+	// This runs before the OS and arch transitions. Keep possible candidates
+	// here and evaluate variant-specific enabled in PrebuiltSourceDepsMutator.
+	if p == nil || p.properties.PrebuiltRenamedToSource {
+		return
+	}
+	bmn, ok := m.(baseModuleName)
+	if !ok {
+		return
+	}
+	name := bmn.BaseModuleName()
+	if !ctx.OtherModuleExists(name) {
+		return
+	}
+	if ctx.ModuleName() != PrebuiltNameFromSource(name) || !ctx.Namespace().sourceCanSeeModule(name) {
+		ctx.AppendMandatoryAnalysisTargets([]string{ctx.ModuleName()})
+	}
 }
 
 func RegisterPrebuiltsPreDepsMutators(ctx RegisterMutatorsContext) {
@@ -480,24 +509,11 @@ func PrebuiltSourceDepsMutator(ctx BottomUpMutatorContext) {
 			name := bmn.BaseModuleName()
 			if ctx.OtherModuleExists(name) {
 				p.properties.SourceExists = true
-				if ctx.ModuleName() != PrebuiltNameFromSource(name) {
-					// Some prebuilt modules can use `source_module_name` to specify its source module,
-					// and deviate away from the typical prebuilt naming convention.
-					// For backwards compatibility, use ReverseDependency for those in full analysis, and
-					// raise an exception in partial analysis.
-					if ctx.Config().Getenv("SOONG_PARTIAL_ANALYSIS") != "" {
-						ctx.ModuleErrorf("Prebuilt module %s cannot be built in partial analysis\n", ctx.ModuleName())
-					}
-					if ctx.OtherModuleReverseDependencyVariantExists(name) {
-						ctx.AddReverseVariationDependency(nil, PrebuiltDepTag, name)
-					}
-				} else if !ctx.Namespace().sourceCanSeeModule(name) {
-					// The source module lives in a namespace that does not import the namespace
-					// of this prebuilt, so the forward dependency from the source cannot resolve
-					// the prebuilt by name. Fall back to a reverse dependency from the prebuilt.
-					if ctx.Config().Getenv("SOONG_PARTIAL_ANALYSIS") != "" {
-						ctx.ModuleErrorf("Prebuilt module %s cannot be built in partial analysis\n", ctx.ModuleName())
-					}
+				if ctx.ModuleName() != PrebuiltNameFromSource(name) || !ctx.Namespace().sourceCanSeeModule(name) {
+					// Prebuilt modules using `source_module_name` or living in a namespace
+					// not imported by the source module cannot be resolved via forward
+					// dependency from the source. Fall back to a reverse dependency (kept
+					// active under partial analysis by PrebuiltPartialAnalysisMutator).
 					if ctx.OtherModuleReverseDependencyVariantExists(name) {
 						ctx.AddReverseVariationDependency(nil, PrebuiltDepTag, name)
 					}

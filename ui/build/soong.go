@@ -301,7 +301,7 @@ type PrimaryBuilderFactory struct {
 	debugPort    string
 }
 
-func (pb PrimaryBuilderFactory) primaryBuilderInvocation(config Config) bootstrap.PrimaryBuilderInvocation {
+func (pb PrimaryBuilderFactory) primaryBuilderInvocation(ctx Context, config Config) bootstrap.PrimaryBuilderInvocation {
 	commonArgs := make([]string, 0, 0)
 
 	commonArgs = append(commonArgs, "--kati_suffix", config.KatiSuffix())
@@ -363,41 +363,44 @@ func (pb PrimaryBuilderFactory) primaryBuilderInvocation(config Config) bootstra
 		pb.output + ".glob_results",
 		availableEnvFile,
 	}
-	if pb.config.partialAnalysisTargetsFromFile != "" {
+	if pb.config.autoPartialAnalysis {
 		timestamp := pb.config.PartialAnalysisTimestamp()
 		implicits = append(implicits, timestamp)
 		retriggerPartialAnalysis := false
-		if exists, err := fileExists(timestamp); err != nil && !exists {
+		if exists, err := fileExists(timestamp); err != nil || !exists {
 			// timestamp does not exist, likely first build.
 			retriggerPartialAnalysis = true
-		} else if exists, err := fileExists(pb.config.PartialAnalysisAvailableModulesFromFile()); err != nil && !exists {
+		} else if exists, err := fileExists(pb.config.PartialAnalysisAvailableModulesFromFile()); err != nil || !exists {
 			// module names from previous partial analysis does not exist, likely first build.
 			retriggerPartialAnalysis = true
 		} else {
-			// retrigger analysis if the requested module could not be found in the partial analysis grah from previous build.
+			// retrigger analysis if the requested module could not be found in the partial analysis graph from previous build.
 			availableTargetsData, err := os.ReadFile(pb.config.PartialAnalysisAvailableModulesFromFile())
 			if err != nil {
-				fmt.Errorf("Failed to open partial analysis available modules file %s: %v\n", pb.config.PartialAnalysisAvailableModulesFromFile(), err)
-			}
-			availableTargetsMap := make(map[string]bool)
-			for _, available := range strings.Split(string(availableTargetsData), ",") {
-				availableTargetsMap[available] = true
-			}
-			requestedList := config.PartialAnalysisRequestedModulesFromArgs()
-			if !config.SkipKati() && !slices.Contains(requestedList, "droid") {
-				requestedList = append([]string{"droid"}, requestedList...)
-			}
-			for _, requested := range requestedList {
-				if _, exists := availableTargetsMap[requested]; !exists {
-					retriggerPartialAnalysis = true
-					break
+				ctx.Verboseln(fmt.Sprintf("Failed to open partial analysis available modules file %s: %v", pb.config.PartialAnalysisAvailableModulesFromFile(), err))
+				retriggerPartialAnalysis = true
+			} else {
+				availableTargetsMap := make(map[string]bool)
+				for _, available := range strings.Split(string(availableTargetsData), ",") {
+					availableTargetsMap[available] = true
+				}
+				requestedList := config.PartialAnalysisRequestedModulesFromArgs()
+				if !config.SkipKati() && !slices.Contains(requestedList, "droid") {
+					requestedList = append([]string{"droid"}, requestedList...)
+				}
+				for _, requested := range requestedList {
+					if _, exists := availableTargetsMap[requested]; !exists {
+						retriggerPartialAnalysis = true
+						break
+					}
 				}
 			}
 		}
 
 		if retriggerPartialAnalysis {
+			ensureDirectoriesExist(ctx, filepath.Dir(timestamp))
 			if err := os.WriteFile(timestamp, nil, 0666); err != nil {
-				fmt.Errorf("Failed to create partial analysis timestamp file %s: %v", timestamp, err)
+				ctx.Fatalf("Failed to create partial analysis timestamp file %s: %v", timestamp, err)
 			}
 		}
 	}
@@ -474,8 +477,8 @@ func bootstrapBlueprint(ctx Context, config Config) {
 	}
 	if len(config.partialAnalysisTargets) > 0 {
 		mainSoongBuildExtraArgs = append(mainSoongBuildExtraArgs, fmt.Sprintf("%s=\"%s\"", "--partial-analysis-targets", config.partialAnalysisTargets))
-	} else if config.partialAnalysisTargetsFromFile != "" {
-		mainSoongBuildExtraArgs = append(mainSoongBuildExtraArgs, fmt.Sprintf("%s=\"%s\"", "--partial-analysis-targets-from-file", config.partialAnalysisTargetsFromFile))
+	} else if requestedFile := config.partialAnalysisRequestFile(); requestedFile != "" {
+		mainSoongBuildExtraArgs = append(mainSoongBuildExtraArgs, fmt.Sprintf("%s=\"%s\"", "--partial-analysis-targets-from-file", requestedFile))
 	}
 	if config.incrementalProviderTest {
 		mainSoongBuildExtraArgs = append(mainSoongBuildExtraArgs, "--incremental-provider-test")
@@ -547,7 +550,7 @@ func bootstrapBlueprint(ctx Context, config Config) {
 		if debuggedInvocations[pbf.name] {
 			pbf.debugPort = delvePort
 		}
-		pbi := pbf.primaryBuilderInvocation(config)
+		pbi := pbf.primaryBuilderInvocation(ctx, config)
 		invocations = append(invocations, pbi)
 	}
 
@@ -724,6 +727,19 @@ func runSoong(ctx Context, config Config, enforceNoSoongOutput bool) {
 		ctx.Fatalf("failed to migrate output directory to current TOP dir: %v", err)
 	}
 
+	// Use the final product and variant for cleanup, just as for bootstrap.
+	if !config.IsPartialAnalysisEnabled() && !config.isDumpVar {
+		for _, filePath := range []string{
+			config.PartialAnalysisRequestedModulesFromFile(),
+			config.PartialAnalysisAvailableModulesFromFile(),
+			config.PartialAnalysisTimestamp(),
+		} {
+			if err := os.Remove(filePath); err != nil && !os.IsNotExist(err) {
+				ctx.Fatalf("Failed to remove file %s: %v", filePath, err)
+			}
+		}
+	}
+
 	// This is done unconditionally, but does not take a measurable amount of time
 	bootstrapBlueprint(ctx, config)
 
@@ -737,12 +753,13 @@ func runSoong(ctx Context, config Config, enforceNoSoongOutput bool) {
 	// Finalize partial_analysis_requested_modules.txt once SkipKati() is known.
 	// When Kati is enabled, always include `droid` so Kati's PRODUCT_PACKAGES host-vs-target
 	// check (main.mk:1113) always sees device variants and subsequent builds reuse the graph.
-	if config.partialAnalysisTargetsFromFile != "" {
+	if requestedFile := config.partialAnalysisRequestFile(); requestedFile != "" {
 		req := config.PartialAnalysisRequestedModulesFromArgs()
 		if !config.SkipKati() && !slices.Contains(req, "droid") {
 			req = append([]string{"droid"}, req...)
 		}
-		writeValueIfChanged(ctx, config.partialAnalysisTargetsFromFile, strings.Join(req, ","))
+		ensureDirectoriesExist(ctx, filepath.Dir(requestedFile))
+		writeValueIfChanged(ctx, requestedFile, strings.Join(req, ","))
 	}
 	if !config.SkipKati() && config.IsPartialAnalysisEnabled() {
 		if autoTargets := discoverKatiPartialAnalysisTargets(config); len(autoTargets) > 0 {

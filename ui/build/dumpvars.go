@@ -332,7 +332,7 @@ func Banner(config Config, make_vars map[string]string) string {
 
 	if len(config.partialAnalysisTargets) > 0 {
 		fmt.Fprintf(b, "SOONG_PARTIAL_ANALYSIS=%s\n", config.partialAnalysisTargets)
-	} else if config.partialAnalysisTargetsFromFile != "" {
+	} else if config.autoPartialAnalysis {
 		fmt.Fprintf(b, "SOONG_ATTEMPT_PARTIAL_ANALYSIS=true\n")
 	}
 
