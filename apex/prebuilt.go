@@ -498,6 +498,10 @@ type PrebuiltProperties struct {
 	// This dependency will only be used for apkcerts.txt processing.
 	// Notably, building the prebuilt apex will not build the source app.
 	Apps []string
+
+	// If true, skips validating that APKs inside this prebuilt APEX are declared in `apps`.
+	// Useful for opaque presigned prebuilt APEXes whose bundled APKs are not in the source tree.
+	Skip_apk_validation *bool
 }
 
 func (a *Prebuilt) HasSanitizedSource(sanitizer string) bool {
@@ -853,8 +857,9 @@ func (p *Prebuilt) addApkCertsInfo(ctx android.ModuleContext) {
 	}
 	apkCertsFile := android.PathForModuleOut(ctx, "apkcerts.txt")
 	var validations android.Paths
-	if p.IsInstallable() {
-		// Skip the validation for non-installable prebuilt apexes (e.g. used in CTS tests).
+	if p.IsInstallable() && !proptools.Bool(p.properties.Skip_apk_validation) {
+		// Skip the validation for non-installable prebuilt apexes (e.g. used in CTS tests)
+		// or opaque presigned prebuilt apexes that opt out via skip_apk_validation.
 		validations = append(validations, p.validateApkInPrebuiltApex(ctx, appInfos))
 	}
 	android.WriteFileRule(ctx, apkCertsFile, strings.Join(lines, "\n"), validations...)

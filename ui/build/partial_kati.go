@@ -198,6 +198,20 @@ func discoverKatiPartialAnalysisTargets(config Config) []string {
 			addDir(m)
 		}
 	}
+	// Also scan legacy hardware/ and bootable/ Android.mk trees discovered by soong_finder
+	// (e.g. hardware/broadcom/wlan/bcmdhd/halutil/Android.mk when BOARD_WLAN_DEVICE=bcmdhd)
+	// so Kati's module-dependency check sees Soong variants referenced by those Make modules.
+	if outDir := config.OutDir(); outDir != "" {
+		if data, err := os.ReadFile(filepath.Join(outDir, ".module_paths", "Android.mk.list")); err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				mk := filepath.Clean(strings.TrimSpace(line))
+				if strings.HasPrefix(mk, "hardware"+string(filepath.Separator)) ||
+					strings.HasPrefix(mk, "bootable"+string(filepath.Separator)) {
+					addDir(filepath.Dir(mk))
+				}
+			}
+		}
+	}
 
 	var mu sync.Mutex
 	found := make(map[string]bool)
